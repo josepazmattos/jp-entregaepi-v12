@@ -1,4 +1,4 @@
-(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={version:"12.10.0",appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
+(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={version:"12.12.4",appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
 const $=id=>document.getElementById(id), tokenKey="jp-v12-auth", rememberedUserKey="jp-v12-remembered-user", activeCompanyKey="jp-v12-active-company";
 const appAssetBase=document.currentScript?.src?new URL('.',document.currentScript.src).href:(window.JP_CONFIG.appBasePath||'/EntregaEPI/').replace(/\/?$/, '/')+'assets/';
 let sessionGeneration=0,companyGeneration=0,authAttempt=0,importAttempt=0,logoCreateGeneration=0,logoEditGeneration=0;let lastSessionUsername="";let cache={empresas:[],trabalhadores:[],epis:[],fichas:[]};let activeEmpresaId=sessionStorage.getItem(activeCompanyKey)||"";
@@ -400,8 +400,9 @@ function renderEpis(){
 async function refreshEpis(update=true){const r=await api("/api/epis");ensureSuccess(r,"Não foi possível carregar o catálogo de equipamentos.");equipmentCatalogSummary=r.body?.catalogo||null;const retained=cache.epis.filter(e=>e.origemCadastro==='relatorio_ca');cache.epis=alphabetical([...asArray(r),...retained.filter(item=>!asArray(r).some(e=>e.ca===item.ca))],e=>e.descricao||e.name||e.nomeCurto);renderEpis();renderEntregaOptions();if(update)renderOverview();return r;}
 function renderFichas(){
   const showDeleted=$('showDeletedFichas')?.checked===true;
-  const rows=cache.fichas.filter(f=>showDeleted||f.status!=='cancelada');
-  $('fichasList').innerHTML=rows.length?rows.map(f=>`<div class="ficha-row"><div><strong>${escapeHtml(f.trabalhadorNome||f.trabalhadorId)}</strong><small>${escapeHtml(f.numero||f.id)} · ${escapeHtml(f.tipo)} · ${escapeHtml(f.data)}</small></div><div class="item-actions"><span class="ficha-state ${f.status==='assinada'&&f.assinaturaBiometrica?.verificada===true?'signed':''}">${escapeHtml(typeof fichaStatus==='function'?fichaStatus(f):f.status==='pendente'?'Não assinada':f.status)}</span><button class="btn btn-secondary" type="button" data-ficha-id="${escapeHtml(f.id)}" onclick="imprimirFicha(this.dataset.fichaId)">Imprimir</button>${f.status!=='cancelada'?`<button class="btn btn-danger" type="button" data-delete-ficha="${escapeHtml(f.id)}" onclick="deleteFicha(this.dataset.deleteFicha)">Excluir</button>`:''}</div></div>`).join(''):'Nenhuma ficha cadastrada.';
+  const completed=f=>f.status==='assinada'&&f.assinaturaBiometrica?.verificada===true&&f.certificacao?.status==='certificado'&&Boolean(f.certificacao?.documentId);
+  const rows=cache.fichas.filter(f=>(showDeleted||f.status!=='cancelada')&&!completed(f));
+  $('fichasList').innerHTML=rows.length?rows.map(f=>`<div class="ficha-row"><div><strong>${escapeHtml(f.trabalhadorNome||f.trabalhadorId)}</strong><small>${escapeHtml(f.numero||f.id)} · ${escapeHtml(f.tipo)} · ${escapeHtml(f.data)}</small></div><div class="item-actions"><span class="ficha-state ${f.status==='assinada'&&f.assinaturaBiometrica?.verificada===true?'signed':''}">${escapeHtml(typeof fichaStatus==='function'?fichaStatus(f):f.status==='pendente'?'Não assinada':f.status)}</span><button class="btn btn-secondary" type="button" data-ficha-id="${escapeHtml(f.id)}" onclick="imprimirFicha(this.dataset.fichaId)">Imprimir</button>${f.status!=='cancelada'?`<button class="btn btn-danger" type="button" data-delete-ficha="${escapeHtml(f.id)}" onclick="deleteFicha(this.dataset.deleteFicha)">Excluir</button>`:''}</div></div>`).join(''):'Nenhuma ficha pendente ou em processo. Fichas assinadas e certificadas ficam no JPGED. <button class="btn btn-secondary" type="button" onclick="goScreen(\'jpged\')">Abrir JPGED</button>';
 }
 async function refreshFichas(update=true){if(!activeEmpresaId){$("fichasList").textContent="Selecione uma empresa.";return}const r=await api("/api/fichas");ensureSuccess(r,"Não foi possível carregar as fichas.");cache.fichas=asArray(r);renderFichas();if(update)renderOverview();return r}
 async function refreshAllSafe(){try{await refreshAll()}catch(error){handleAppError(error)}}
@@ -482,7 +483,7 @@ async function previewCompanyPdf(event){
   companyPdfLoading=true;updateCompanySubmitButton();$("empresaPdfFile").disabled=true;
   const message=$("empresaPdfMessage");message.className="message warn";message.textContent="Lendo o cartão CNPJ…";
   try{
-    const {readCompanyPdf}=await import(appAssetBase+"company-pdf.mjs?v=20261010-empresas");
+    const {readCompanyPdf}=await import(appAssetBase+"company-pdf.mjs?v=20261113-cache-fix1");
     if(!current())return;
     const result=await readCompanyPdf(file,{signal:controller.signal});if(!current())return;
     companyPdfDraft=result.fields;
@@ -975,40 +976,39 @@ function documentLogoUrl(){
   const brand=document.querySelector('.brand-logo');
   return brand?.dataset?.documentLogo ? new URL(brand.dataset.documentLogo,document.baseURI).href : brand?.src;
 }
-function imprimirFicha(id){
-  let documentUrl="";
-  const releaseDocument=()=>{if(documentUrl){URL.revokeObjectURL(documentUrl);documentUrl="";}};
+async function imprimirFicha(id){
+  let preview=null;
   try{
-    const ficha=cache.fichas.find(item=>item.id===id);
-    if(!ficha)throw new Error("Ficha não encontrada. Atualize a lista e tente novamente.");
-    if(ficha.empresaId && String(ficha.empresaId)!==String(activeEmpresaId))throw new Error("Selecione a empresa desta ficha para imprimir.");
-    const empresa=cache.empresas.find(item=>item.id===(ficha.empresaId||activeEmpresaId))||{};
-    const trabalhador=cache.trabalhadores.find(item=>item.id===ficha.trabalhadorId)||{};
+    const resumo=cache.fichas.find(item=>item.id===id);
+    if(!resumo)throw new Error("Ficha não encontrada. Atualize a lista e tente novamente.");
+    if(resumo.empresaId && String(resumo.empresaId)!==String(activeEmpresaId))throw new Error("Selecione a empresa desta ficha para imprimir.");
     const context=operationContext();
-    const html=window.JP_FICHA.buildDocument(ficha,empresa,trabalhador,cache.epis,{defaultLogo:documentLogoUrl()});
-    documentUrl=URL.createObjectURL(new Blob([html],{type:"text/html;charset=utf-8"}));
-    // Navegar o documento permite ao navegador carregar imagens normalmente.
-    const preview=window.open(documentUrl,"_blank","width=900,height=1120");
+    // Open synchronously from the click so the browser does not block the
+    // preview while the full, image-bearing record is fetched.
+    preview=window.open("about:blank","_blank","width=900,height=1120");
     if(!preview)throw new Error("Permita a abertura de novas janelas para visualizar e imprimir a ficha.");
     preview.opener=null;
-    let finished=false;
-    const finish=()=>{finished=true;clearTimeout(loadTimeout);releaseDocument();};
-    const loadTimeout=setTimeout(()=>{
-      if(finished)return;
-      finish();
-      if(!preview.closed)handleAppError(new Error("Não foi possível carregar a ficha para impressão. Confira a conexão e tente novamente."));
-    },30000);
-    preview.addEventListener("load",async()=>{
-      if(finished||preview.closed){finish();return;}
-      try{
-        await Promise.all(Array.from(preview.document.images).map(img=>img.decode()));
-        if(preview.document.fonts)await preview.document.fonts.ready;
-        if(!finished&&!preview.closed){assertOperationContext(context);setupPrintWindow(preview,ficha,context);preview.focus();}
-      }catch(error){
-        if(!finished)handleAppError(new Error("Não foi possível carregar o logotipo ou a imagem registrada na ficha. Confira o cadastro e tente novamente."));
-      }finally{finish();}
-    },{once:true});
-  }catch(error){releaseDocument();handleAppError(error);}
+    preview.document.open();
+    preview.document.write('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Carregando ficha de EPI</title></head><body style="font:16px Arial,sans-serif;padding:32px;color:#174c35">Carregando ficha e opções de assinatura…</body></html>');
+    preview.document.close();
+    const response=ensureSuccess(await api("/api/fichas/"+encodeURIComponent(id)),"Não foi possível carregar a ficha completa para impressão.");
+    const ficha=response.body?.item;
+    if(!ficha)throw new Error("A ficha completa não foi localizada. Atualize a lista e tente novamente.");
+    if(ficha.empresaId && String(ficha.empresaId)!==String(activeEmpresaId))throw new Error("Selecione a empresa desta ficha para imprimir.");
+    assertOperationContext(context);
+    const empresa=cache.empresas.find(item=>item.id===(ficha.empresaId||activeEmpresaId))||{};
+    const trabalhador=cache.trabalhadores.find(item=>item.id===ficha.trabalhadorId)||{};
+    const html=window.JP_FICHA.buildDocument(ficha,empresa,trabalhador,cache.epis,{defaultLogo:documentLogoUrl()});
+    // Write into the already-open same-origin window, then install the
+    // signature/certification controls immediately. Waiting for a load event
+    // on a blob URL could show the ficha without ever attaching those controls.
+    preview.document.open();
+    preview.document.write(html);
+    preview.document.close();
+    assertOperationContext(context);
+    setupPrintWindow(preview,ficha,context);
+    preview.focus();
+  }catch(error){if(preview&&!preview.closed)preview.close();handleAppError(error);}
 }
 function goScreen(screen){document.querySelector(`[data-screen="${screen}"]`)?.click()}
 async function showApp(){const auth=getAuth();if(!auth)return;if(window.JP_CONFIG.masterMfaRequired&&isMaster()){try{if(document.readyState==='loading')await new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));if(!await allowMasterSession())return;}catch(error){showLogin();setMsg('error',error.message);return;}}$("loginPage").classList.add("hidden");$("appShell").classList.remove("hidden");$("userBadge").textContent=auth.username||"Usuário autenticado";renderConfigSummary();renderRoleAccess();activateScreen("dashboard",false);refreshAll().catch(handleAppError);runStartupChecks()}
