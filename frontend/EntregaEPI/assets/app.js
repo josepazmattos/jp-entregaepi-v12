@@ -1,4 +1,4 @@
-(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={version:"12.12.5",appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
+(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={version:"12.12.6",appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
 const $=id=>document.getElementById(id), tokenKey="jp-v12-auth", rememberedUserKey="jp-v12-remembered-user", activeCompanyKey="jp-v12-active-company";
 const appAssetBase=document.currentScript?.src?new URL('.',document.currentScript.src).href:(window.JP_CONFIG.appBasePath||'/EntregaEPI/').replace(/\/?$/, '/')+'assets/';
 let sessionGeneration=0,companyGeneration=0,authAttempt=0,importAttempt=0,logoCreateGeneration=0,logoEditGeneration=0;let lastSessionUsername="";let cache={empresas:[],trabalhadores:[],epis:[],fichas:[]};let activeEmpresaId=sessionStorage.getItem(activeCompanyKey)||"";
@@ -841,17 +841,18 @@ function showBiometricUpdate(status,comparison){
   setStatusBadge('bioStatusBadge',unknown?'Versão não confirmada':'Atualizar JP Biometria','warning');
   setText('bioStatusTitle',unknown?'Confira a versão do JP Biometria':('JP Biometria '+status.version+' precisa de atualização'));
   const reason=unknown?'Não foi possível confirmar a versão instalada.':'Versão instalada '+status.version+'.';
-  const action=unknown?'Verifique o leitor novamente.':'Baixe e execute o reparador no mesmo usuário do Windows. Depois, volte ao aplicativo.';
+  const updater=/^12\.10\.0(?:-(?:bio1|bio2|cert1))?$/.test(String(status.version))?$('downloadAtualizadorLink'):null;
+  const action=unknown?'Verifique o leitor novamente.':updater?'Extraia o ZIP, abra Ativar.cmd uma vez no seu perfil e entre novamente no Windows. A atualização será automática nos próximos acessos.':'Instale o pacote completo e ative as atualizações na Central de Downloads.';
   const diagnostic=status.runtimeMessage?' '+status.runtimeMessage:'';
   setText('bioStatusText',reason+' É necessário o JP Biometria '+minimumBiometricVersion+' ou superior. '+action+diagnostic);
   // Reuse the official download and its read-only monitor. No automatic download or execution.
-  const repair=$('downloadReparadorLink');
-  if(unknown||!repair)return;
+  const repair=updater||$('downloadBiometriaLink');
+  if(unknown||!repair?.href)return;
   for(const id of ['bioStatusText','startupBioText']){
     const target=$(id);
     if(!target)continue;
     const button=document.createElement('button');
-    button.type='button';button.className='text-button';button.textContent='Baixar reparador';
+    button.type='button';button.className='text-button';button.textContent=updater?'Baixar atualizador':'Baixar instalador completo';
     button.addEventListener('click',()=>repair.click());
     target.append(' ',button);
   }

@@ -124,9 +124,11 @@ async function main(){
     assert.equal(await s.page.locator('#healthBio span').innerText(),'Atualizar');
     assert.equal(await s.page.evaluate(()=>sessionStorage.getItem('jp-biometria-install-until')),null);
     await s.page.locator('#healthBio').click();
-    const repair=s.page.locator('#downloadReparadorLink');
+    const repair=s.page.locator('#downloadAtualizadorLink');
+    assert.equal(await repair.count(),1);
+    assert.match(await s.page.locator('#startupBioText').innerText(),/Ativar\.cmd/);
     if(await repair.count()){
-      assert.ok((await repair.getAttribute('href')).endsWith('/JP-Biometria-Reparador-12.10.1.exe'));
+      assert.ok((await repair.getAttribute('href')).endsWith('/JP-Biometria-Atualizador-1.0.0.zip'));
       await repair.evaluate(el=>el.addEventListener('click',event=>event.preventDefault(),{once:true}));
       await s.page.locator('#startupBioText button').click();
     }else{
@@ -139,7 +141,7 @@ async function main(){
     assert.equal(await s.page.locator('#healthBio span').textContent(),'OK');
     assert.equal(await s.page.locator('#startupBioText button').count(),0);
     assert.equal(s.state.starts,0);
-    pass('versão antiga orienta o reparo sem iniciar download sozinha e aceita versão superior ao retornar');await s.close();
+    pass('versão antiga orienta a ativação sem iniciar download sozinha e aceita versão superior ao retornar');await s.close();
   }
   {
     const s=await scenario({version:'12.9.3'});await s.login();await s.done();
