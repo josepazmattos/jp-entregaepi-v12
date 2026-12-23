@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -79,17 +80,29 @@ def main():
                             'MigrationTest', manifest, expected], cwd=folder, check=True, timeout=330)
 
         old = folder / 'previous.exe'
-        with urllib.request.urlopen(BASE_URL, timeout=120) as response:
+        standalone = '--bio1' in sys.argv
+        url = ('https://www.jptreinamentos.com.br/EntregaEPI/updates/12.10.0-bio1/'
+               'JP-Biometria-Setup-12.10.0-bio1.exe') if standalone else BASE_URL
+        with urllib.request.urlopen(url, timeout=120) as response:
             payload = response.read(100 * 1024 * 1024)
-        assert sha(payload) == BASE_SHA
+        if standalone:
+            digest = sha(payload)
+            assert digest == '06ebfae6a62bc2184d1bf8f5de24cd93db66f7da910ff92cf00b87a111c7d1ef'
+        else:
+            assert sha(payload) == BASE_SHA
+            with zipfile.ZipFile(io.BytesIO(payload)) as z:
+                digest = sha(z.read('agent.exe'))
         old.write_bytes(payload)
-        with zipfile.ZipFile(old) as z:
-            digest = sha(z.read('agent.exe'))
+        print('Original agent SHA-256', digest)
         item = '12.10.0:' + digest
         assert item in json.loads((ROOT / 'previous.json').read_bytes())
         assert item in release['from'].split(',')
         try:
-            assert invoke_install(old)['version'] == '12.10.0-unico1'
+            if standalone:
+                proc = subprocess.run([old, '--install-quiet'], capture_output=True, timeout=240, check=True)
+                assert json.loads(proc.stdout.decode().strip().splitlines()[-1])['version'] == '12.10.0-bio1'
+            else:
+                assert invoke_install(old)['version'] == '12.10.0-unico1'
             assert sha(exe.read_bytes()) == digest and read_test_key(key) == initial_key
             before = control.owned()
             assert len(before) == 1 and before[0]['version'].startswith('12.10.0')
@@ -114,7 +127,7 @@ def main():
                 assert run_value() == original and protocol_tree() == tree and read_test_key(key) == initial_key
             finally:
                 shutdown(control)
-        print(json.dumps({'migration': '12.10.0 -> 12.10.1', 'passed': True, 'physicalReaderTested': False}))
+        print(json.dumps({'migration': before[0]['version'] + ' -> 12.10.1', 'passed': True, 'physicalReaderTested': False}))
 
 
 if __name__ == '__main__':

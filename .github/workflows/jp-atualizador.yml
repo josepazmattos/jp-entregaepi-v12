@@ -27,3 +27,6 @@ jobs:
       - run: python verify_distribution.py
       - run: python windows_smoke.py
       - run: python upgrade_ci.py
+        if: matrix.os == 'windows-2022'
+      - run: python upgrade_ci.py --bio1
+        if: matrix.os == 'windows-2025'
