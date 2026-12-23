@@ -12,7 +12,7 @@ const server=http.createServer((req,res)=>{const file=path.resolve(frontend,deco
 const hash=x=>createHash('sha256').update(x).digest('hex');
 let pair=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),publicKey=pair.publicKey.export({type:'spki',format:'der'}).toString('base64');
 const template='TEMPLATE_SINTETICO_SEM_DADOS_BIOMETRICOS_REAIS_'.repeat(3);
-let browser,context,page,match=false,signWrites=0,errors=[],imageData,captureStarted=0,denyPreparation=false,readerVerifications=0,enrollCalls=0,agentVersion='12.10.0-bio2',readRequests=0,enrollmentWrites=0;
+let browser,context,page,match=false,signWrites=0,errors=[],imageData,captureStarted=0,denyPreparation=false,readerVerifications=0,enrollCalls=0,agentVersion='12.10.1',readRequests=0,enrollmentWrites=0;
 (async()=>{
  const store=await import('../backend/src/db/store.js'),{handler}=await import('../backend/src/lambda.js');
  const company=await store.create('empresa',{nome:'EMPRESA DE DEMONSTRAÇÃO',cnpj:'00000000000000',localidade:'Dourados',uf:'MS',login:'demo',status:'Ativa',acessoStatus:'ativo'});

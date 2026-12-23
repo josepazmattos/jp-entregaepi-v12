@@ -382,7 +382,7 @@ test('resumo técnico de CA identifica a cópia oficial e a necessidade de confe
 });
 
 test('agente reconhecido informa leitor conectado sem afirmar identidade biométrica',async()=>{
-  const app=appHarness(()=>({body:{ok:true,service:'JP Biometria Local Java',version:'12.10.0',capabilities:{capture:true,captureMethod:'POST',capturePath:'/api/capture',verify:true,templates:true},sdk:true,reader:true,deviceCount:1,deviceName:'NITGEN HFDU06'}}));
+  const app=appHarness(()=>({body:{ok:true,service:'JP Biometria Local Java',version:'12.10.1',capabilities:{capture:true,captureMethod:'POST',capturePath:'/api/capture',verify:true,templates:true},sdk:true,reader:true,deviceCount:1,deviceName:'NITGEN HFDU06'}}));
   await app.run('testBiometriaLocal()');
   assert.equal(app.elements.bioStatusBadge.textContent,'Leitor conectado');
   assert.equal(app.elements.bioStatusBadge.dataset.state,'success');
@@ -648,10 +648,10 @@ test('prévia e sincronização preservam matrícula alfanumérica longa integra
 
 require('./biometria.test.cjs');
 
-test('diagnóstico12.10.0 sem Java ou SDK mostra o motivo seguro sem pedir atualização da versão',async()=>{
+test('diagnóstico 12.10.1 sem Java ou SDK mostra o motivo seguro sem pedir atualização da versão',async()=>{
   const expected={JAVA_NOT_FOUND:/Java não localizado/,JAVA_ARCH_MISMATCH:/Java e SDK com arquiteturas diferentes/,SDK_NOT_FOUND:/SDK NITGEN não localizado/,SDK_DLL_NOT_FOUND:/Bibliotecas do SDK NITGEN ausentes/,SDK_ARCH_MISMATCH:/Bibliotecas NITGEN incompatíveis entre si/};
   for(const [errorCode,title] of Object.entries(expected)){
-    const app=appHarness(()=>({body:{ok:false,service:'JP Biometria Local',version:'12.10.0',runtime:'diagnostic-only',sdk:false,reader:false,deviceCount:0,capabilities:{capture:false,captureMethod:'POST',capturePath:'/api/capture'},errorCode,message:'TEMPLATE-PRIVADO-NÃO-EXIBIR'}}));
+    const app=appHarness(()=>({body:{ok:false,service:'JP Biometria Local',version:'12.10.1',runtime:'diagnostic-only',sdk:false,reader:false,deviceCount:0,capabilities:{capture:false,captureMethod:'POST',capturePath:'/api/capture'},errorCode,message:'TEMPLATE-PRIVADO-NÃO-EXIBIR'}}));
     await app.run('testBiometriaLocal()');assert.equal(app.elements.bioStatusBadge.dataset.state,'warning');assert.equal(app.elements.bioStatusBadge.textContent,'Requer atenção');assert.match(app.elements.bioStatusTitle.textContent,title);assert.ok(!app.elements.bioStatusText.textContent.includes('precisa ser atualizado'));assert.ok(!app.elements.bioStatusText.textContent.includes('PRIVADO'));assert.ok(app.elements.bioOutput.textContent.includes(errorCode));assert.equal(app.elements.bioRegisterButton.disabled,true);
   }
 });
@@ -694,4 +694,34 @@ test('lista de movimentações repete EPI, preserva itens após falha e limpa ao
   assert.equal(app.run('entregaItems.length'),0);
   form.fields={trabalhadorId:worker.id,epiId:epi.id,tipo:'Entrega',quantidade:'1'};app.run('addEntregaItem()');
   syntheticAuth(app);await app.run('changeActiveCompany("OUTRA-EMPRESA")');assert.equal(app.run('entregaItems.length'),0);
+});
+test('versão mínima do JP Biometria compara números e exige confirmação do leitor',()=>{
+  const app=appHarness(initialRoute);
+  const ready=(version,flags={})=>{
+    app.context.probe={version,ready:true,verificationAvailable:true,...flags};
+    return app.run('installedVersionReady(probe)');
+  };
+  for(const old of ['11.99.99','12.8.2','12.9.99','12.10.0','12.10.0-bio1','12.10.0-bio2','12.10.0.9','12.10.1-rc.1']){
+    assert.equal(ready(old),false,old);
+  }
+  for(const v of ['12.10.1','12.10.1+build.2','12.10.1.0','12.10.2','12.10.10','12.11.0','13.0.0']){
+    assert.equal(ready(v),true,v);
+    assert.equal(ready(v,{ready:false}),false,v);
+    assert.equal(ready(v,{verificationAvailable:false}),false,v);
+  }
+  for(const v of [null,undefined,'','Não informada','13','13.0','13.x.y','12.10.1-lab','12.10.10foo','13..1','13.0.0.0.0',{},'12.10.1+']){
+    assert.equal(ready(v),false,String(v));
+  }
+  assert.equal(app.run('installedVersionReady(null)'),false);
+});
+test('versões antigas e desconhecidas não recebem selo de sucesso, mesmo com leitor pronto',async()=>{
+  for(const version of ['12.10.0-bio1','12.10.0-bio2','12.10.1-rc.1','inválida']){
+    const app=appHarness(()=>({body:{ok:true,service:'JP Biometria',version,capabilities:{capture:true,captureMethod:'POST',capturePath:'/api/capture',verify:true,templates:true},sdk:true,reader:true,deviceCount:1}}));
+    await app.run('testBiometriaLocal()');
+    for(const id of ['bioStatusBadge','startupBioBadge','healthBio'])assert.equal(app.elements[id].dataset.state,'warning',version);
+    assert.match(app.elements.bioStatusText.textContent,/12\.10\.1 ou superior/);
+    assert.doesNotMatch(app.elements.bioStatusText.textContent,/está atualizado/i);
+    assert.equal(app.elements.bioStatusText.textContent,app.elements.startupBioText.textContent);
+    assert.ok(app.requests.every(r=>new URL(r.url).pathname==='/status'));
+  }
 });

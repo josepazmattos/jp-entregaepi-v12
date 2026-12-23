@@ -1,4 +1,4 @@
-(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={version:"12.12.4",appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
+(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={version:"12.12.5",appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
 const $=id=>document.getElementById(id), tokenKey="jp-v12-auth", rememberedUserKey="jp-v12-remembered-user", activeCompanyKey="jp-v12-active-company";
 const appAssetBase=document.currentScript?.src?new URL('.',document.currentScript.src).href:(window.JP_CONFIG.appBasePath||'/EntregaEPI/').replace(/\/?$/, '/')+'assets/';
 let sessionGeneration=0,companyGeneration=0,authAttempt=0,importAttempt=0,logoCreateGeneration=0,logoEditGeneration=0;let lastSessionUsername="";let cache={empresas:[],trabalhadores:[],epis:[],fichas:[]};let activeEmpresaId=sessionStorage.getItem(activeCompanyKey)||"";
@@ -12,6 +12,7 @@ let workerListPage=1;
 const workerPageSize=15;
 let biometricClient=null,biometricGeneration=0,biometricBusy=false,biometricCapture=null,biometricAbort=null,biometricStartAt=0;
 let startupCheckSession=-1,startupChecksPromise=null;
+const minimumBiometricVersion='12.10.1';
 const installationWatchKey='jp-biometria-install-until';
 let installationWatchTimer=null,installationWatchRunning=false,installationWatchEpoch=0;
 const diagnosticRequests=new Set();
@@ -24,7 +25,8 @@ function renderStartupProgress(){
   for(const [badge,id] of [['apiStatusBadge','healthSystem'],['caStatusBadge','healthCA'],['bioStatusBadge','healthBio']]){
     const chip=$(id),source=$(badge);if(!chip||!source)continue;
     const state=source.dataset.state||'idle';chip.dataset.state=state;
-    chip.querySelector('span').textContent=badge==='bioStatusBadge'&&source.textContent==='Captura no Windows'?'No Windows':state==='success'?'OK':state==='error'?'Indisponível':state==='warning'?'Atenção':state==='loading'?'Verificando':'Não verificado';
+    const updateBio=badge==='bioStatusBadge'&&source.textContent==='Atualizar JP Biometria';
+    chip.querySelector('span').textContent=updateBio?'Atualizar':badge==='bioStatusBadge'&&source.textContent==='Captura no Windows'?'No Windows':state==='success'?'OK':state==='error'?'Indisponível':state==='warning'?'Atenção':state==='loading'?'Verificando':'Não verificado';
     chip.title=source.textContent+' — Abrir configurações';
   }
   const states=['apiStatusBadge','caStatusBadge','bioStatusBadge'].map(id=>$(id)?.dataset.state);
@@ -834,11 +836,36 @@ function closeBiometricCapture(){
   if(confirmationStarted){activateScreen('fichas');$('appMessage').className='message warn';setText('appMessage','O envio da captura foi iniciado. Confira a situação atual da ficha na lista.');refreshFichas(false).catch(handleAppError);}
 }
 function biometricMessage(kind,message){const element=$('bioCaptureResult');if(element){element.className='message '+kind;element.textContent=message;}}
+function showBiometricUpdate(status,comparison){
+  const unknown=comparison===null;
+  setStatusBadge('bioStatusBadge',unknown?'Versão não confirmada':'Atualizar JP Biometria','warning');
+  setText('bioStatusTitle',unknown?'Confira a versão do JP Biometria':('JP Biometria '+status.version+' precisa de atualização'));
+  const reason=unknown?'Não foi possível confirmar a versão instalada.':'Versão instalada '+status.version+'.';
+  const action=unknown?'Verifique o leitor novamente.':'Baixe e execute o reparador no mesmo usuário do Windows. Depois, volte ao aplicativo.';
+  const diagnostic=status.runtimeMessage?' '+status.runtimeMessage:'';
+  setText('bioStatusText',reason+' É necessário o JP Biometria '+minimumBiometricVersion+' ou superior. '+action+diagnostic);
+  // Reuse the official download and its read-only monitor. No automatic download or execution.
+  const repair=$('downloadReparadorLink');
+  if(unknown||!repair)return;
+  for(const id of ['bioStatusText','startupBioText']){
+    const target=$(id);
+    if(!target)continue;
+    const button=document.createElement('button');
+    button.type='button';button.className='text-button';button.textContent='Baixar reparador';
+    button.addEventListener('click',()=>repair.click());
+    target.append(' ',button);
+  }
+}
 function showBiometricStatus(status){
   setText('startupBioButton','Verificar leitor');
-  setStatusBadge('bioStatusBadge',status.ready&&!status.verificationAvailable?'Atualizar para assinatura':status.ready?'Leitor conectado':status.upgradeRequired?'Atualizar componente local':'Requer atenção',status.ready&&status.verificationAvailable?'success':'warning');
-  setText('bioStatusTitle',status.ready?'O agente informou um leitor conectado':status.upgradeRequired?'O agente local precisa ser atualizado':status.runtimeTitle||'O agente local precisa de atenção');
-  setText('bioStatusText',status.ready&&!status.verificationAvailable?'Leitor conectado para captura. Atualize o JP Biometria para cadastrar e comparar digitais na assinatura das fichas.':status.ready?'Faça uma captura para conferir o funcionamento. A detecção do leitor não confirma a identidade de um trabalhador.':status.upgradeRequired?window.JP_BIOMETRIA.failure('BIO_AGENT_UPDATE').message:status.runtimeMessage|| (status.busy?'O agente informou uma operação em andamento. Aguarde a conclusão antes de verificar ou capturar novamente.':status.checking?window.JP_BIOMETRIA.failure('BIO_CHECKING').message:status.sdkMissing?'O agente respondeu, mas informou que o SDK NITGEN não está disponível. Confira a instalação local.':status.captureAvailable===false?'O componente local está atualizado, mas a captura não está disponível. Confira a configuração de Java e do SDK NITGEN.':'O agente respondeu, mas não confirmou um leitor pronto. Feche o utilitário de diagnóstico NITGEN, confira o cabo USB e verifique novamente.'));
+  const comparison=compareBiometricVersion(status.version);
+  if(comparison===null||comparison<0){
+    showBiometricUpdate(status,comparison);
+  }else{
+    setStatusBadge('bioStatusBadge',status.ready&&!status.verificationAvailable?'Atualizar para assinatura':status.ready?'Leitor conectado':status.upgradeRequired?'Atualizar componente local':'Requer atenção',installedVersionReady(status)?'success':'warning');
+    setText('bioStatusTitle',status.ready?'O agente informou um leitor conectado':status.upgradeRequired?'O agente local precisa ser atualizado':status.runtimeTitle||'O agente local precisa de atenção');
+    setText('bioStatusText',status.ready&&!status.verificationAvailable?'Leitor conectado para captura. Atualize o JP Biometria para cadastrar e comparar digitais na assinatura das fichas.':status.ready?'Faça uma captura para conferir o funcionamento. A detecção do leitor não confirma a identidade de um trabalhador.':status.upgradeRequired?window.JP_BIOMETRIA.failure('BIO_AGENT_UPDATE').message:status.runtimeMessage|| (status.busy?'O agente informou uma operação em andamento. Aguarde a conclusão antes de verificar ou capturar novamente.':status.checking?window.JP_BIOMETRIA.failure('BIO_CHECKING').message:status.sdkMissing?'O agente respondeu, mas informou que o SDK NITGEN não está disponível. Confira a instalação local.':status.captureAvailable===false?'O componente local está atualizado, mas a captura não está disponível. Confira a configuração de Java e do SDK NITGEN.':'O agente respondeu, mas não confirmou um leitor pronto. Feche o utilitário de diagnóstico NITGEN, confira o cabo USB e verifique novamente.'));
+  }
   setText('bioOutput',JSON.stringify({agente:status.service,versao:status.version,porta:status.port,leitorDetectado:status.readerDetected,resultado:status.code,tentativas:biometricClient?.getDiagnostics()||[]},null,2));
 }
 function showBiometricFailure(error,step='conexao'){
@@ -1191,10 +1218,22 @@ function stopInstallationWatch(){
   installationWatchEpoch++;clearTimeout(installationWatchTimer);installationWatchTimer=null;
   sessionStorage.removeItem(installationWatchKey);
 }
+// The update threshold is independent of USB readiness and capture compatibility.
+function compareBiometricVersion(version){
+  if(typeof version!=='string'||version.length>56)return null;
+  const match=/^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})(?:\.(0|[1-9]\d{0,2}))?(?:([-+])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?$/.exec(version);
+  if(!match)return null;
+  const minimum=minimumBiometricVersion.split('.').map(Number);
+  for(let i=0;i<3;i++){
+    const difference=Number(match[i+1])-minimum[i];
+    if(difference!==0)return Math.sign(difference);
+  }
+  if(Number(match[4])>0)return 1;
+  return match[5]==='-'?-1:0;
+}
 function installedVersionReady(status){
-  const version=String(status?.version||''),parts=version.split(/[.+-]/).slice(0,3).map(Number);
-  const recent=version==='12.10.0-bio2'||parts[0]>12||(parts[0]===12&&(parts[1]>10||(parts[1]===10&&parts[2]>=1)));
-  return recent&&status?.ready&&status?.verificationAvailable;
+  const comparison=compareBiometricVersion(status?.version);
+  return comparison!==null&&comparison>=0&&status.ready===true&&status.verificationAvailable===true;
 }
 async function resumeInstallationWatch(){
   clearTimeout(installationWatchTimer);installationWatchTimer=null;
