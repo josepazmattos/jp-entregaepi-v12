@@ -24,4 +24,6 @@ jobs:
           distribution: temurin
           java-version: '17'
       - run: python build.py
+      - run: python verify_distribution.py
       - run: python windows_smoke.py
+      - run: python upgrade_ci.py

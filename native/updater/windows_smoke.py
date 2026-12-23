@@ -56,7 +56,13 @@ def main():
 
     def invoke(mode):
         # Refuse external HTTPS for this JVM only, leaving loopback usable.
-        program, payload = (javaw, installed) if mode == '--start' else (java, jar)
+        if mode in ('--enable','--disable'):
+            cmd = 'Ativar.cmd' if mode == '--enable' else 'Desativar.cmd'
+            env = dict(os.environ, JAVA_TOOL_OPTIONS='-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=1')
+            subprocess.run([os.environ['COMSPEC'], '/d', '/c', cmd, '/quiet'], cwd=jar.parent,
+                           env=env, timeout=90, check=True)
+            return
+        program, payload = javaw, installed
         subprocess.run([program, '-Dhttps.proxyHost=127.0.0.1', '-Dhttps.proxyPort=1',
                         '-jar', payload, mode], timeout=90, check=True, capture_output=True)
 
