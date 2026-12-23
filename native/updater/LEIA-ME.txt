@@ -1,0 +1,43 @@
+JP TREINAMENTOS   |   JP BIOMETRIA
+Atualizador para Windows 10 e 11 de 64 bits   •   Edição 1.0.0
+
+ATIVAÇÃO ÚNICA
+
+1. Use o mesmo usuário do Windows que já utiliza o JP Biometria.
+   Se for uma máquina nova, instale primeiro o pacote completo da JP.
+2. Termine a captura ou assinatura. Extraia todo o ZIP para uma pasta.
+3. Abra Ativar.cmd uma vez, sem executar como administrador. A ativação
+   substitui a inicialização do JP Biometria pela do atualizador neste
+   perfil. O atualizador chama a ponte ao final e não cria serviço.
+4. Saia do Windows e entre novamente. No Entrega de EPI, abra Biometria,
+   use Verificar leitor e depois Testar captura.
+
+A versão 12.10.1 já é a atual. O atualizador também atende as edições
+12.10.0-bio1, 12.10.0-bio2 e 12.10.0-cert1 com executáveis originais.
+As atualizações seguintes serão verificadas a cada entrada no Windows.
+Quando há uma ponte em uso, a troca fica para outra entrada. Sem internet,
+a versão instalada é preservada. Nenhuma digital é enviada ao atualizador.
+
+PARA A TI
+
+Distribua o ZIP completo pelo gerenciamento da empresa, extraia e execute
+Ativar.cmd /quiet no contexto do usuário. Não use a conta SYSTEM.
+O retorno 0 confirma a ativação. Para verificar a atualização, consulte
+%LOCALAPPDATA%\JP\Biometria\atualizacao.txt no perfil do usuário.
+
+ATUALIZADO ou INSTALADO indica que o componente corresponde à versão publicada.
+ADIADO_EM_USO indica que havia um programa nas portas locais do agente.
+PENDENTE_PROXIMO_LOGIN indica que uma verificação ficou pendente.
+VERSAO_NAO_APLICAVEL indica um executável fora das origens autorizadas.
+VERIFICAR_INSTALACAO indica que a atualização não foi confirmada.
+Esses resultados não confirmam uma captura física.
+
+PARA DESATIVAR
+
+Abra Desativar.cmd na pasta extraída. A inicialização direta do JP Biometria
+é restaurada. Para distribuição gerenciada use Desativar.cmd /quiet.
+Se reinstalar manualmente o agente ou o pacote completo, ative novamente.
+
+Se faltar o Java do pacote JP ou JAVA_HOME, se a política da empresa bloquear
+a instalação ou se a configuração de início tiver sido personalizada, procure
+o suporte da empresa. Mantenha as proteções do Windows ativas.
