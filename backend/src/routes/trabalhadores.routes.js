@@ -6,6 +6,7 @@ import { httpError, requireMaster } from '../middleware/auth.js';
 import { createBiometricsService } from '../services/biometria.service.js';
 import { sortWorkers } from '../services/trabalhadores.service.js';
 import { createWorkerImportService } from '../services/trabalhadores-import.service.js';
+import { createLinksPreviewHandler } from '../services/vinculos-jp-http.js';
 
 const router = Router();
 const importer = createWorkerImportService({ list, get, create, update, listWithRevision, transact });
@@ -41,6 +42,14 @@ router.post('/importacao/soc/previa', requireMaster, async (req, res) => {
   if (!empresaId) return;
   ok(res, await importer.preview({ arquivoNome: body.arquivoNome, arquivoBase64: body.arquivoBase64, empresaId, actor: req.auth.sub, origem: 'soc', master: req.auth.master, matriculaColumn: body.matriculaColumn }));
 });
+
+// Master-only, read-only integration preview. Does not save an import or offer confirmation.
+router.post('/integracao/vinculos/previa', requireMaster, createLinksPreviewHandler({
+  getCompany: id => get('empresa', id),
+  listWorkers: id => list('trabalhador', id),
+  selectCompany: empresaIdFrom,
+  send: ok
+}));
 
 router.get('/importacao/:id', requireMaster, async (req, res) => {
   const empresaId = await selectedCompany(req, res);
