@@ -27,7 +27,7 @@ const report = { syntheticData: true, realApiUsed: false, matriculaLength: matri
       return { matricula: cell.textContent.replace(/^Matrícula eSocial:\s*/, ''), overflow: cell.scrollWidth > cell.clientWidth + 1,
         metadataBottom: document.querySelector('.docx-meta').getBoundingClientRect().bottom, termTop: term.getBoundingClientRect().top,
         termBottom: term.getBoundingClientRect().bottom, epiTop: epi.getBoundingClientRect().top,
-        termText: [...term.querySelectorAll('p')].slice(0, 2).map(p => p.textContent).join('\n\n'), ca: epi.querySelector('tbody tr td:nth-child(3)').textContent };
+        termText: [...term.querySelectorAll('p:not(.docx-local):not(.docx-sign-note)')].map(p => p.textContent).join('\n\n'), ca: epi.querySelector('tbody tr td:nth-child(3)').textContent };
     });
     assert.equal(geometry.matricula, matricula, 'matrícula aparece integralmente, com letras e zeros');
     assert.equal(geometry.overflow, false, 'matrícula longa quebra dentro da célula');
