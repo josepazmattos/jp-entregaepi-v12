@@ -24,6 +24,14 @@
     .docx-sign-space{height:16mm}
     .docx-term .docx-sign-note{font:7pt Arial,sans-serif;margin:-2mm 0 3mm;color:#444;text-align:center}
     .docx-cancelled{border:1px solid #111;padding:2mm;margin-bottom:3mm;font-weight:bold;text-align:center}
+    /* O termo atualizado tem mais parágrafos. Compactar somente sua impressão;
+       não reduzir a assinatura, a tabela de EPIs nem alterar fichas históricas. */
+    @media print{
+      .sheet.docx-termo-ampliado .docx-term p:not(.docx-local):not(.docx-sign-note){font-size:11pt;line-height:1.24;margin:0 0 1.6mm}
+      .sheet.docx-termo-ampliado .docx-term-title{margin:2mm 0 2.5mm}
+      .sheet.docx-termo-ampliado .docx-local{margin:3mm 0!important}
+      .sheet.docx-termo-ampliado .docx-sign-area{margin-bottom:4mm}
+    }
     @media screen{body{padding:7.5mm 0 5mm}.sheet.docx-template-a4{min-height:0}}
   `;
   const fingerNames = {
@@ -154,7 +162,7 @@ function equipmentName(item = {}) {
     const fingerprint = signature.image ? `<div class="docx-fingerprint"><img src="${esc(signature.image)}" alt="Imagem da captura biométrica registrada"></div>` : '<div class="docx-sign-space"></div>';
     const signatureNote = signature.note ? `<p class="docx-sign-note">${esc(signature.note)}</p>` : "";
     const footer = signature.details.length || signature.note ? `<div class="docx-validation-footer">${esc(signature.verified ? "Validação biométrica: " : "Registro de assinatura: ")}${esc([signature.note, ...signature.details].filter(Boolean).join(" | "))}</div>` : "";
-    const content = `<main class="sheet docx-template-a4" data-template="JP-DOCX-11.10.6">
+    const content = `<main class="sheet docx-template-a4${term===TERMO_APROVADO?' docx-termo-ampliado':''}" data-template="JP-DOCX-11.10.6">
       <div class="docx-top"><div class="docx-logo">${logo ? `<img src="${esc(logo)}" alt="Logo da empresa">` : ""}</div><div class="docx-title">FICHA DE FORNECIMENTO DE EQUIPAMENTO DE PROTEÇÃO<br>INDIVIDUAL (EPI)</div></div>
       <table class="docx-meta"><tbody>
         <tr><td><b>Empresa:</b> ${esc(first(company.nome, company.name))}</td><td><b>${company.inscricaoTipo==='CAEPF'?'CAEPF':'CNPJ'}:</b> ${esc(company.cnpj)}</td></tr>
