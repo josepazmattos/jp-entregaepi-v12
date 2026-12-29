@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
+import { createIndexedLists } from './indexed-lists.js';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, PutCommand, GetCommand, DeleteCommand, TransactWriteCommand, paginateScan } from '@aws-sdk/lib-dynamodb';
 
@@ -41,7 +42,7 @@ function transactionName(value, field, max = 300) {
   return value;
 }
 
-export function createStore({ tableName = '', client = null, allowMemory = false } = {}) {
+export function createStore({ tableName = '', client = null, allowMemory = false, entityIndex = '', companyIndex = '' } = {}) {
   const memory = new Map();
   const status = () => ({ mode: tableName && client ? 'dynamodb' : allowMemory && !tableName ? 'memory' : 'unconfigured', durable: Boolean(tableName && client), configured: Boolean(tableName && client) || (allowMemory && !tableName) });
   function assertReady() {
@@ -78,8 +79,11 @@ export function createStore({ tableName = '', client = null, allowMemory = false
     }
   }
   async function list(entity, empresaId = null) {
+    return readList(entity, empresaId, item => item);
+  }
+  async function readList(entity, empresaId, project) {
     assertReady();
-    if (!tableName) return ordered([...memory.values()].filter(item => item.entity === entity && (empresaId == null || item.empresaId === empresaId)).map(item => structuredClone(item)));
+    if (!tableName) return ordered([...memory.values()].filter(item => item.entity === entity && (empresaId == null || item.empresaId === empresaId)).map(item => structuredClone(project(item))));
     const names = { '#entity': 'entity' };
     const values = { ':entity': entity };
     let filter = '#entity = :entity';
@@ -96,8 +100,14 @@ export function createStore({ tableName = '', client = null, allowMemory = false
       ExpressionAttributeNames: names,
       ExpressionAttributeValues: values,
       ConsistentRead: true
-    })) items.push(...(page.Items || []));
+    })) for (const item of page.Items || []) items.push(project(item));
     return ordered(items);
+  }
+  const indexedLists = tableName && client && entityIndex && companyIndex
+    ? createIndexedLists({ client, tableName, entityIndex, companyIndex }) : null;
+  async function listForDisplay(entity, empresaId = null, recentIds = [], project = item => item) {
+    assertReady();
+    return indexedLists ? indexedLists(entity, empresaId, recentIds, project) : readList(entity, empresaId, project);
   }
   async function get(entity, id) {
     assertReady();
@@ -340,7 +350,7 @@ export function createStore({ tableName = '', client = null, allowMemory = false
       return { ...state, ready: false };
     }
   }
-  return { status, probe, list, get, create, update, remove, readScope, listWithRevision, getReceipt, transact, getCompanyRegistration, reserveCompanyRegistration, getCompanyByLogin, changeCompanyLogin };
+  return { status, probe, list, listForDisplay, get, create, update, remove, readScope, listWithRevision, getReceipt, transact, getCompanyRegistration, reserveCompanyRegistration, getCompanyByLogin, changeCompanyLogin };
 }
 
 const tableName = (process.env.TABLE_NAME || '').trim();
@@ -349,6 +359,8 @@ const client = tableName ? DynamoDBDocumentClient.from(new DynamoDBClient({ regi
 const store = createStore({
   tableName,
   client,
+  entityIndex: process.env.LIST_ENTITY_INDEX || '',
+  companyIndex: process.env.LIST_COMPANY_INDEX || '',
   allowMemory: process.env.DATA_MODE === 'memory' && process.env.NODE_ENV !== 'production' && !process.env.AWS_LAMBDA_FUNCTION_NAME
 });
-export const { list, create, get, update, remove, readScope, listWithRevision, getReceipt, transact, getCompanyRegistration, reserveCompanyRegistration, getCompanyByLogin, changeCompanyLogin, status: storageStatus, probe: probeStorage } = store;
+export const { list, listForDisplay, create, get, update, remove, readScope, listWithRevision, getReceipt, transact, getCompanyRegistration, reserveCompanyRegistration, getCompanyByLogin, changeCompanyLogin, status: storageStatus, probe: probeStorage } = store;

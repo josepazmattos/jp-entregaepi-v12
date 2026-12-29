@@ -40,6 +40,7 @@ module.exports=async function runTenantBrowser({browser,origin,output}){
       const request=route.request(),url=new URL(request.url()),body=request.postData()?request.postDataJSON():{};
       const json=(status,payload)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(payload)});
     if(url.pathname==='/api/seguranca/status')return json(200,{ok:true,verified:true,enrolled:true});
+    if(url.pathname==='/api/jpged/certificado')return json(200,{ok:true,certificate:null});
     if(url.pathname==='/auth/resolver')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,username:request.postDataJSON().login})});
       if(url.hostname.startsWith('cognito-idp.')){
         const operation=request.headers()['x-amz-target']||'';

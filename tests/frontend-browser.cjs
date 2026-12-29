@@ -260,7 +260,8 @@ async function main(){
   await page.waitForFunction(()=>document.getElementById('metricFichas').textContent==='1');
   for(const id of ['metricEmpresas','metricTrabalhadores','metricEpis','metricFichas'])assert.equal(await page.locator('#'+id).innerText(),'1');
   await page.waitForFunction(()=>!document.getElementById('startupRetryButton').disabled);
-  assert.equal(requests.length,6,'dashboard consulta quatro cadastros e inicia os diagnósticos de serviço e CA');
+  assert.equal(requests.length,7,'dashboard consulta quatro cadastros, certificado, serviço e CA');
+  assert.equal(requests.filter(r=>r.path==='/api/jpged/certificado').length,1);
   assert.ok(requests.every(request=>request.authorizationPresent));
   assert.ok(requests.filter(request=>['/api/trabalhadores','/api/fichas'].includes(request.path)).every(request=>request.empresaId===company.id));
   assert.equal(await page.locator('#appMessage').isVisible(),false);

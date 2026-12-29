@@ -125,15 +125,27 @@ function renderBiometricDialog(dialog,worker,ficha){
   const button=dialog.ownerDocument.createElement('button');button.type='button';button.className='btn btn-primary';button.id=ficha?'verifyFingerprint':'enrollFingerprint';button.textContent=ficha?'Capturar e assinar':'Cadastrar digital';dialog.querySelector('.dialog-actions').prepend(button);
   if(ficha&&!entries.length){button.disabled=true;content.querySelector('select').disabled=true;dialogMessage(dialog,'Cadastre uma digital em Trabalhadores → Digitais antes de assinar.','error');return;}
   if(!ficha)content.querySelector('.bio-summary').remove();
+  const term=ficha?.modeloFicha?.termoAssinatura;
+  let consent=null;
+  if(term){
+    const doc=dialog.ownerDocument,label=doc.createElement('label');
+    consent=doc.createElement('input');consent.type='checkbox';consent.id='confirmSignatureTerms';
+    consent.style.width='auto';consent.style.marginRight='.5rem';
+    label.htmlFor=consent.id;label.append(consent,doc.createTextNode(term));content.append(label);
+  }
   let completedBody=null;
   if(!ficha)content.querySelector('select').onchange=()=>{if(!completedBody&&!content.querySelector('select').disabled){button.disabled=false;button.textContent='Cadastrar digital';}};
   button.onclick=async()=>{
     if(button.disabled)return;
+    if(consent&&!consent.checked){
+      dialogMessage(dialog,'Confira a ficha e confirme o termo antes de capturar a digital.','error');
+      consent.focus();return;
+    }
     const fingerCode=content.querySelector('select').value;
     if(!ficha&&entries.includes(fingerCode)&&!dialog.ownerDocument.defaultView.confirm('Substituir o cadastro do '+fingerLabel(fingerCode)+' deste trabalhador?'))return;
     const controller=new AbortController();operationControllers.add(controller);
     const abort=()=>controller.abort();dialog.addEventListener('close',abort,{once:true});
-    button.disabled=true;content.querySelector('select').disabled=true;
+    button.disabled=true;content.querySelector('select').disabled=true;if(consent)consent.disabled=true;
     try{
       assertOperationContext(context);
       if(!completedBody){
@@ -142,7 +154,7 @@ function renderBiometricDialog(dialog,worker,ficha){
         // Independent preparation only. Capture starts after BOTH checks succeed.
         const prepared=await Promise.allSettled([
           client.discover({signal:controller.signal,requireEnrollmentImage:!ficha}).then(status=>{if(!status.ready)throw window.JP_BIOMETRIA.unavailableError(status);if(!ficha&&!status.enrollmentImageAvailable){const error=new Error('O JP Biometria deste computador precisa ser atualizado para recadastrar com imagem. Instale a atualização abaixo e tente novamente. A digital anterior foi preservada.');error.code='BIO_AGENT_IMAGE_UPDATE';throw error;}if(ficha&&!status.documentHashAvailable)throw new Error('Atualize o JP Biometria em Biometria antes de confirmar esta ficha. A nova versão vincula a digital ao conteúdo completo.');if(!status.verificationAvailable)throw new Error('Atualize o JP Biometria em Sistema → Biometria para cadastrar e comparar digitais.');return status;}),
-          api(base+'/biometria/desafio',{method:'POST',body:JSON.stringify({fingerCode}),signal:controller.signal}).then(ensureSuccess)
+          api(base+'/biometria/desafio',{method:'POST',body:JSON.stringify({fingerCode,...(term?{aceiteTermo:true,termoAssinaturaId:ficha.modeloFicha.termoAssinaturaId}:{})}),signal:controller.signal}).then(ensureSuccess)
         ]);assertOperationContext(context);
         const failed=prepared.find(result=>result.status==='rejected');if(failed)throw failed.reason;
         const start=prepared[1].value;
@@ -179,7 +191,7 @@ function renderBiometricDialog(dialog,worker,ficha){
       button.textContent=completedBody?'Tentar salvar novamente':ficha?'Capturar e assinar':'Cadastrar digital';button.disabled=false;
     }finally{
       operationControllers.delete(controller);dialog.removeEventListener('close',abort);
-      if(!completedBody)content.querySelector('select').disabled=false;
+      if(!completedBody){content.querySelector('select').disabled=false;if(consent)consent.disabled=false;}
     }
   };
 }
@@ -187,18 +199,45 @@ function printToolbarCSS(){return `.print-toolbar{position:sticky;top:0;display:
 function setupPrintWindow(preview,ficha,context){
   const doc=preview.document,style=doc.createElement('style');style.textContent=printToolbarCSS();doc.head.appendChild(style);
   const toolbar=doc.createElement('div');toolbar.className='print-toolbar';toolbar.innerHTML='<span id="printSignatureStatus"></span><button id="signDocument" class="primary" type="button">Confirmar movimentações e assinar</button><button id="certifyDocument" type="button" hidden>Certificar documento</button><button id="downloadOriginal" type="button" hidden>Baixar PDF original</button><button id="printDocument" type="button">Imprimir</button>';doc.body.prepend(toolbar);
-  toolbar.querySelector('#printDocument').onclick=()=>preview.print();
+  const printButton=toolbar.querySelector('#printDocument');
+  printButton.onclick=async()=>{
+    if(printButton.disabled)return;
+    printButton.disabled=true;
+    let timer;
+    try{
+      assertOperationContext(context);
+      const assets=Array.from(doc.images,img=>img.decode());
+      if(doc.fonts)assets.push(doc.fonts.ready);
+      await Promise.race([Promise.all(assets),new Promise((_,reject)=>{timer=setTimeout(reject,30000);})]);
+      if(preview.closed||preview.document!==doc)return;
+      assertOperationContext(context);
+      preview.print();
+    }catch(error){
+      if(!preview.closed)handleAppError(new Error("Não foi possível carregar o logotipo ou a imagem registrada na ficha. Confira o cadastro e tente imprimir novamente."));
+    }finally{clearTimeout(timer);printButton.disabled=false;}
+  };
   toolbar.querySelector('#certifyDocument').onclick=async()=>{const button=doc.getElementById('certifyDocument');button.disabled=true;try{await certifyFicha(ficha.id,preview,context);}catch(error){doc.getElementById('printSignatureStatus').textContent='Biometria confirmada · Certificação pendente: '+error.message;}finally{button.disabled=false;}};
   toolbar.querySelector('#downloadOriginal').onclick=()=>downloadJpged(preview.jpgedDocumentId).catch(error=>{doc.getElementById('printSignatureStatus').textContent=error.message;});
+  let signingContextLoading=false,signatureDialog=null;
   toolbar.querySelector('#signDocument').onclick=async()=>{
-    try{assertOperationContext(context);const result=ensureSuccess(await api('/api/fichas/'+encodeURIComponent(ficha.id)+'/assinatura-contexto'));assertOperationContext(context);
+    if(signingContextLoading||signatureDialog?.isConnected)return;
+    signingContextLoading=true;
+    try{
+      assertOperationContext(context);
+      const result=ensureSuccess(await api('/api/fichas/'+encodeURIComponent(ficha.id)+'/assinatura-contexto'));
+      assertOperationContext(context);
+      if(preview.closed||preview.document!==doc)return;
       const current=result.body.ficha,worker=result.body.worker;
-      if(current?.id!==ficha.id||current?.empresaId!==context.empresa||worker?.id!==current.trabalhadorId||worker?.empresaId!==context.empresa)throw new Error('O cadastro não corresponde à ficha selecionada.');
-      cache.fichas=cache.fichas.map(x=>x.id===current.id?current:x);cache.trabalhadores=cache.trabalhadores.map(x=>x.id===worker.id?worker:x);
-      if(!current||!canSignFicha(current)){if(current)updatePrintWindow(preview,current);throw new Error('Esta ficha não está pendente. Confira a situação atual.');}
+      if(current?.id!==ficha.id||current?.empresaId!==context.empresa||worker?.id!==current.trabalhadorId||worker?.empresaId!==context.empresa||
+         (ficha.trabalhadorId&&ficha.trabalhadorId!==current.trabalhadorId))throw new Error('O cadastro não corresponde à ficha selecionada.');
       if(!worker)throw new Error('Cadastro do trabalhador não localizado.');
-      const dialog=dialogShell(doc,'Assinar biometricamente',current.trabalhadorSnapshot?.nomeCompleto||current.trabalhadorNome||worker.nomeCompleto);renderBiometricDialog(dialog,worker,current);
+      cache.fichas=cache.fichas.map(x=>x.id===current.id?current:x);cache.trabalhadores=cache.trabalhadores.map(x=>x.id===worker.id?worker:x);
+      updatePrintWindow(preview,current);
+      if(!canSignFicha(current))throw new Error('Esta ficha não está pendente. Confira a situação atual.');
+      signatureDialog=dialogShell(doc,'Assinar biometricamente',current.trabalhadorSnapshot?.nomeCompleto||current.trabalhadorNome||worker.nomeCompleto);
+      renderBiometricDialog(signatureDialog,worker,current);
     }catch(error){toolbar.querySelector('#printSignatureStatus').textContent=error.message;}
+    finally{signingContextLoading=false;}
   };
   updatePrintWindow(preview,ficha);operationWindows.add(preview);preview.addEventListener('pagehide',()=>operationWindows.delete(preview),{once:true});
 }

@@ -207,7 +207,7 @@ function finishLogin(authentication,username){
   if(!authentication?.IdToken)throw new Error("O serviço não confirmou a autenticação. Entre novamente.");
   saveAuth(authentication,username);rememberLogin(username);resetFirstAccess();$("password").value="";return showApp();
 }
-async function api(path,opts={}){const requestSession=sessionGeneration,requestCompany=companyGeneration;const scoped=/^\/api\/(trabalhadores|fichas|jpged)(\/|$)|^\/api\/empresas\//.test(path);const cfg=window.JP_CONFIG;const auth=getAuth();const headers=Object.assign({},opts.headers||{});if(auth&&auth.idToken)headers.Authorization="Bearer "+auth.idToken;if(activeEmpresaId)headers["x-empresa-id"]=activeEmpresaId;if(opts.body&&!headers["content-type"])headers["content-type"]="application/json";let res;try{res=await fetch(cfg.apiBaseUrl+path,Object.assign({},opts,{headers}));}catch(error){if(requestSession!==sessionGeneration||(scoped&&requestCompany!==companyGeneration))error.code="SESSION_CHANGED";throw error;}const text=await res.text();let body=text;try{body=JSON.parse(text)}catch(e){}if(requestSession!==sessionGeneration||(scoped&&requestCompany!==companyGeneration)){const error=new Error("A sessão ou a empresa mudou durante a consulta.");error.code="SESSION_CHANGED";throw error;}return {status:res.status,body}}
+async function api(path,opts={}){const requestSession=sessionGeneration,requestCompany=companyGeneration;const scoped=/^\/api\/(trabalhadores|fichas|jpged)(\/|\?|$)|^\/api\/empresas\//.test(path);const cfg=window.JP_CONFIG;const auth=getAuth();const headers=Object.assign({},opts.headers||{});if(auth&&auth.idToken)headers.Authorization="Bearer "+auth.idToken;if(activeEmpresaId)headers["x-empresa-id"]=activeEmpresaId;if(opts.body&&!headers["content-type"])headers["content-type"]="application/json";let res;try{res=await fetch(cfg.apiBaseUrl+path,Object.assign({},opts,{headers}));}catch(error){if(requestSession!==sessionGeneration||(scoped&&requestCompany!==companyGeneration))error.code="SESSION_CHANGED";throw error;}const text=await res.text();let body=text;try{body=JSON.parse(text)}catch(e){}if(requestSession!==sessionGeneration||(scoped&&requestCompany!==companyGeneration)){const error=new Error("A sessão ou a empresa mudou durante a consulta.");error.code="SESSION_CHANGED";throw error;}return {status:res.status,body}}
 function write(data){$("apiOutput").textContent=typeof data==="string"?data:JSON.stringify(data,null,2)}function asArray(resp){return resp&&resp.body&&Array.isArray(resp.body.items)?resp.body.items:[]}function escapeHtml(s){return String(s??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]))}
 function ensureSuccess(result, fallback="Não foi possível concluir a operação.") {
   if (result.status < 200 || result.status >= 300 || result.body?.ok === false) {
@@ -291,12 +291,13 @@ async function testCA(){
   }catch(error){if(generation!==sessionGeneration||error.code==="SESSION_CHANGED")return;setStatusBadge("caStatusBadge","Indisponível","error");setText("caStatusText","Não foi possível consultar o CA. Tente novamente ou abra a consulta oficial do MTE.");write(error.message);}
   finally{if(button&&generation===sessionGeneration)button.disabled=false;}
 }
-async function refreshAll(){
+async function refreshAll(recentFichaId=''){
   clearAppError();
   await Promise.all([refreshEpis(false),(async()=>{
   await refreshEmpresas(false);
+  if(typeof loadCompanyCertificate==='function')void loadCompanyCertificate();
   if(activeEmpresaId){
-    await Promise.all([refreshTrabalhadores(false),refreshFichas(false)]);
+    await Promise.all([refreshTrabalhadores(false),refreshFichas(false,recentFichaId)]);
   }else{
     cache.trabalhadores=[];cache.fichas=[];
     $("trabalhadoresList").textContent="Selecione uma empresa.";
@@ -352,7 +353,7 @@ function renderFichas(){
   const rows=cache.fichas.filter(f=>showDeleted||f.status!=='cancelada');
   $('fichasList').innerHTML=rows.length?rows.map(f=>`<div class="ficha-row"><div><strong>${escapeHtml(f.trabalhadorNome||f.trabalhadorId)}</strong><small>${escapeHtml(f.numero||f.id)} · ${escapeHtml(f.tipo)} · ${escapeHtml(f.data)}</small></div><div class="item-actions"><span class="ficha-state ${f.status==='assinada'&&f.assinaturaBiometrica?.verificada===true?'signed':''}">${escapeHtml(typeof fichaStatus==='function'?fichaStatus(f):f.status==='pendente'?'Não assinada':f.status)}</span><button class="btn btn-secondary" type="button" data-ficha-id="${escapeHtml(f.id)}" onclick="imprimirFicha(this.dataset.fichaId)">Imprimir</button>${f.status!=='cancelada'?`<button class="btn btn-danger" type="button" data-delete-ficha="${escapeHtml(f.id)}" onclick="deleteFicha(this.dataset.deleteFicha)">Excluir</button>`:''}</div></div>`).join(''):'Nenhuma ficha cadastrada.';
 }
-async function refreshFichas(update=true){if(!activeEmpresaId){$("fichasList").textContent="Selecione uma empresa.";return}const r=await api("/api/fichas");ensureSuccess(r,"Não foi possível carregar as fichas.");cache.fichas=asArray(r);renderFichas();if(update)await refreshAllSafe();return r}
+async function refreshFichas(update=true,recentId=''){if(!activeEmpresaId){$("fichasList").textContent="Selecione uma empresa.";return}const r=await api("/api/fichas"+(recentId?"?recentIds="+encodeURIComponent(recentId):""));ensureSuccess(r,"Não foi possível carregar as fichas.");cache.fichas=asArray(r);renderFichas();if(update)await refreshAllSafe();return r}
 async function refreshAllSafe(){try{await refreshAll()}catch(error){handleAppError(error)}}
 function renderEntregaOptions(preserveWorker=false){
   const companySelect=$("entregaEmpresa");
@@ -900,40 +901,73 @@ function documentLogoUrl(){
   const brand=document.querySelector('.brand-logo');
   return brand?.dataset?.documentLogo ? new URL(brand.dataset.documentLogo,document.baseURI).href : brand?.src;
 }
-function imprimirFicha(id){
-  let documentUrl="";
-  const releaseDocument=()=>{if(documentUrl){URL.revokeObjectURL(documentUrl);documentUrl="";}};
+async function getFichaParaImpressao(ficha,context){
+  assertOperationContext(context);
+  if(!ficha?.id)throw new Error("Ficha não encontrada. Atualize a lista e tente novamente.");
+  if(!context.empresa||String(ficha.empresaId)!==String(context.empresa))throw new Error("Selecione a empresa desta ficha para imprimir.");
+  if(ficha.detalhePendente!==true)return ficha;
+
+  const controller=new AbortController();
+  operationControllers.add(controller);
+  const timer=setTimeout(()=>controller.abort(),30000);
   try{
-    const ficha=cache.fichas.find(item=>item.id===id);
-    if(!ficha)throw new Error("Ficha não encontrada. Atualize a lista e tente novamente.");
-    if(ficha.empresaId && String(ficha.empresaId)!==String(activeEmpresaId))throw new Error("Selecione a empresa desta ficha para imprimir.");
-    const empresa=cache.empresas.find(item=>item.id===(ficha.empresaId||activeEmpresaId))||{};
-    const trabalhador=cache.trabalhadores.find(item=>item.id===ficha.trabalhadorId)||{};
-    const context=operationContext();
-    const html=window.JP_FICHA.buildDocument(ficha,empresa,trabalhador,cache.epis,{defaultLogo:documentLogoUrl()});
-    documentUrl=URL.createObjectURL(new Blob([html],{type:"text/html;charset=utf-8"}));
-    // Navegar o documento permite ao navegador carregar imagens normalmente.
-    const preview=window.open(documentUrl,"_blank","width=900,height=1120");
+    const response=await api("/api/fichas/"+encodeURIComponent(ficha.id),{signal:controller.signal});
+    assertOperationContext(context);
+    const item=ensureSuccess(response,"Não foi possível carregar a ficha completa para impressão.").body?.item;
+    if(item?.id!==ficha.id||String(item.empresaId)!==String(context.empresa)||
+       (ficha.trabalhadorId&&item.trabalhadorId!==ficha.trabalhadorId)||item.detalhePendente===true){
+      throw new Error("Os dados recebidos não correspondem à ficha selecionada. Atualize a lista e tente novamente.");
+    }
+    return item;
+  }catch(error){
+    if(error.name==="AbortError")throw new Error("A consulta da ficha demorou demais. Tente novamente.");
+    throw error;
+  }finally{clearTimeout(timer);operationControllers.delete(controller);}
+}
+async function imprimirFicha(id){
+  let preview=null,documentUrl="",installed=false;
+  try{
+    const context=operationContext(),resumo=cache.fichas.find(item=>item.id===id);
+    assertOperationContext(context);
+    if(!resumo)throw new Error("Ficha não encontrada. Atualize a lista e tente novamente.");
+    // A janela deve ser aberta no clique, antes de qualquer consulta assíncrona.
+    preview=window.open("about:blank","_blank","width=900,height=1120");
     if(!preview)throw new Error("Permita a abertura de novas janelas para visualizar e imprimir a ficha.");
     preview.opener=null;
-    let finished=false;
-    const finish=()=>{finished=true;clearTimeout(loadTimeout);releaseDocument();};
-    const loadTimeout=setTimeout(()=>{
-      if(finished)return;
-      finish();
-      if(!preview.closed)handleAppError(new Error("Não foi possível carregar a ficha para impressão. Confira a conexão e tente novamente."));
-    },30000);
-    preview.addEventListener("load",async()=>{
-      if(finished||preview.closed){finish();return;}
-      try{
-        await Promise.all(Array.from(preview.document.images).map(img=>img.decode()));
-        if(preview.document.fonts)await preview.document.fonts.ready;
-        if(!finished&&!preview.closed){assertOperationContext(context);setupPrintWindow(preview,ficha,context);preview.focus();}
-      }catch(error){
-        if(!finished)handleAppError(new Error("Não foi possível carregar o logotipo ou a imagem registrada na ficha. Confira o cadastro e tente novamente."));
-      }finally{finish();}
-    },{once:true});
-  }catch(error){releaseDocument();handleAppError(error);}
+    operationWindows.add(preview);
+    preview.document.body.textContent="Carregando ficha e opções de assinatura…";
+    const ficha=await getFichaParaImpressao(resumo,context);
+    if(preview.closed)return;
+    assertOperationContext(context);
+    const empresa=cache.empresas.find(item=>String(item.id)===String(context.empresa))||{};
+    const trabalhador=cache.trabalhadores.find(item=>item.id===ficha.trabalhadorId)||{};
+    const html=window.JP_FICHA.buildDocument(ficha,empresa,trabalhador,cache.epis,{defaultLogo:documentLogoUrl()});
+    documentUrl=URL.createObjectURL(new Blob([html],{type:"text/html;charset=utf-8"}));
+    preview.location.replace(documentUrl);
+    // A navegação troca o documento e seus listeners. Instale a barra assim que
+    // o HTML da ficha estiver pronto, mesmo que o logotipo ainda esteja carregando.
+    const deadline=Date.now()+30000;
+    while(!preview.closed){
+      const doc=preview.document;
+      if(doc.URL===documentUrl&&doc.readyState!=="loading"&&doc.querySelector("main.sheet")){
+        assertOperationContext(context);
+        setupPrintWindow(preview,ficha,context);
+        installed=true;
+        preview.focus();
+        return;
+      }
+      if(Date.now()>=deadline)throw new Error("Não foi possível carregar a ficha para impressão. Tente novamente.");
+      await new Promise(resolve=>setTimeout(resolve,30));
+    }
+  }catch(error){
+    if(!preview?.closed){
+      if(preview&&!installed)preview.close();
+      handleAppError(error);
+    }
+  }finally{
+    if(documentUrl)URL.revokeObjectURL(documentUrl);
+    if(preview&&!installed)operationWindows.delete(preview);
+  }
 }
 function goScreen(screen){document.querySelector(`[data-screen="${screen}"]`)?.click()}
 async function showApp(){
@@ -969,7 +1003,6 @@ async function changeActiveCompany(id){
   saveActiveCompany(id);cache.trabalhadores=[];cache.fichas=[];$("trabalhadoresList").textContent="Carregando...";$("fichasList").textContent="Carregando...";$("dashboardFichas").textContent="";renderEntregaOptions();
   await refreshAllSafe();
   if(document.querySelector("#screen-jpged.active"))loadJpged();
-  if(document.querySelector("#screen-biometria.active"))loadCompanyCertificate();
 }
 $("empresaAtivaSelect").addEventListener("change",event=>changeActiveCompany(event.target.value));
 $("entregaEmpresa").addEventListener("change",event=>{const id=event.target.value;if(!isMaster()||!cache.empresas.some(item=>String(item.id)===String(id))){renderEntregaOptions();return;}if(id!==activeEmpresaId)changeActiveCompany(id);});
@@ -1097,9 +1130,9 @@ $("entregaForm").addEventListener("submit",async event=>{
       ...window.JP_FICHA.createSnapshot(empresa,trabalhador),
       itens:itens.map(({epiId,quantidade,tipoMovimentacao})=>({epiId,quantidade,tipoMovimentacao}))
     };
-    ensureSuccess(await api("/api/fichas",{method:"POST",body:JSON.stringify(payload)}),"Não foi possível gerar a ficha de EPI.");
+    const created=ensureSuccess(await api("/api/fichas",{method:"POST",body:JSON.stringify(payload)}),"Não foi possível gerar a ficha de EPI.");
     clearEntregaDraft();entregaSaving=true;renderEntregaDraft();$("entregaEpi").value="";$("entregaQuantidade").value="1";
-    await refreshAll();if(generation!==sessionGeneration||company!==companyGeneration)return;goScreen("fichas");
+    await refreshAll(created.body?.item?.id);if(generation!==sessionGeneration||company!==companyGeneration)return;goScreen("fichas");
   }catch(error){if(generation===sessionGeneration&&company===companyGeneration)handleAppError(error);}finally{if(generation===sessionGeneration&&company===companyGeneration){button.disabled=false;entregaSaving=false;renderEntregaDraft();}}
 });
 $("logoutButton").addEventListener("click",()=>{sessionStorage.removeItem(tokenKey);showLogin(true)});$("refreshButton").addEventListener("click",()=>refreshAllSafe());

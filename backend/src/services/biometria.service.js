@@ -2,6 +2,7 @@ import { createHash, createPublicKey, verify, randomUUID } from 'node:crypto';
 import { httpError } from '../middleware/auth.js';
 import { validateCaptureImage } from './capture-image.js';
 import { workerScope } from './trabalhadores-import.service.js';
+import { acceptanceFor } from './assinatura-termo.js';
 import { documentHash } from './document-integrity.js';
 
 export const hash = value => createHash('sha256').update(value).digest('hex');
@@ -29,7 +30,7 @@ function readProof(body, challenge, publicKey) {
 }
 
 export function createBiometricsService(store) {
-  async function challenge({ worker, ficha = null, fingerCode, actor, kind }) {
+  async function challenge({ worker, ficha = null, fingerCode, actor, kind, acceptance }) {
     if (!fingerValid(fingerCode) || !['enroll','verify'].includes(kind)) bad('Selecione o dedo que será utilizado.');
     if (worker.status === 'Inativo' && !(kind === 'verify' && ficha?.tipo === 'Devolução')) bad('O trabalhador está inativo.', 'TRABALHADOR_INATIVO', 409);
     let enrollment;
@@ -38,10 +39,12 @@ export function createBiometricsService(store) {
       enrollment = await store.get('biometria', enrollmentId(worker, fingerCode));
       if (!enrollment || !worker.biometrias?.[fingerCode] || enrollment.id !== worker.biometrias[fingerCode].id) bad('Este dedo não está cadastrado. Cadastre a digital em Trabalhadores antes de assinar.', 'BIOMETRIA_NAO_CADASTRADA', 409);
     }
+    const aceiteTermo = ficha ? acceptanceFor(ficha, acceptance, actor, 'DIGITAL') : null;
     const item = await store.create('biometria_desafio', {
       empresaId: worker.empresaId, trabalhadorId: worker.id, workerVersion: worker._version || 1,
       fichaId: ficha?.id || '', fichaVersion: ficha?._version || 0,
       ...(ficha ? { documentHash: documentHash(ficha) } : {}),
+      ...(aceiteTermo ? { aceiteTermo } : {}),
       fingerCode, kind, actor, expiresAtEpoch: Math.floor(Date.now()/1000)+300,
       enrollmentVersion: enrollment?._version || 0, enrollmentId: enrollment?.id || '', used: false
     });
@@ -81,7 +84,7 @@ export function createBiometricsService(store) {
       const capture = validateCaptureImage(body.fingerImageDataUrl);
       if (proof.imageHash !== hash(capture.bytes)) bad('A imagem não corresponde à captura verificada.', 'BIOMETRIA_IMAGEM_DIVERGENTE');
       if(ficha.assinaturaBiometrica)operations.push({type:'create',entity:'assinatura_anterior',id:randomUUID(),data:{empresaId:worker.empresaId,fichaId:ficha.id,assinaturaBiometrica:ficha.assinaturaBiometrica,substituidaEm:now,substituidaPor:actor}});
-      operations.push({type:'update',entity:'ficha',id:ficha.id,expectedVersion:ficha._version || 1,data:{status:'assinada',assinaturaStatus:'verificada',dataAssinatura:now,assinaturaBiometrica:{id:randomUUID(),dedo:challenge.fingerCode,realFingerImage:capture.dataUrl,verificada:true,metodo:'NITGEN_VERIFY_MATCH',signedAt:now,capturadoPor:actor,challengeId:challenge.id,templateHash:proof.templateHash,proof:body.proof,proofSignature:body.proofSignature,publicKey}}});
+      operations.push({type:'update',entity:'ficha',id:ficha.id,expectedVersion:ficha._version || 1,data:{status:'assinada',assinaturaStatus:'verificada',dataAssinatura:now,assinaturaBiometrica:{id:randomUUID(),dedo:challenge.fingerCode,realFingerImage:capture.dataUrl,verificada:true,metodo:'NITGEN_VERIFY_MATCH',...(challenge.aceiteTermo ? { aceiteTermo: challenge.aceiteTermo } : {}),signedAt:now,capturadoPor:actor,challengeId:challenge.id,templateHash:proof.templateHash,proof:body.proof,proofSignature:body.proofSignature,publicKey}}});
       operations.push({type:'update',entity:'trabalhador',id:worker.id,expectedVersion:worker._version || 1,data:{ultimaAssinaturaEm:now}});
       // Pin the enrollment revision while signing: a concurrent re-enrollment must conflict.
       operations.push({type:'update',entity:'biometria',id,expectedVersion:previous._version,data:{ultimaVerificacao:now}});
