@@ -1,6 +1,6 @@
 {
   "name": "jp-entregaepi-tests",
-  "version": "12.12.10",
+  "version": "12.12.11",
   "private": true,
   "scripts": {
     "test": "npm run test:unit && npm run test:browser",

@@ -12,7 +12,7 @@ async function finishMfaChallenge(result,username){
     content.innerHTML='<p class="mfa-destination" hidden></p><form><label for="mfaCode">'+(email?'Código recebido por e-mail':'Código do autenticador')+'</label><input id="mfaCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="12" placeholder="000000" required><button class="btn btn-primary" type="submit">CONFIRMAR ACESSO</button></form><p class="mfa-help"></p>';
     const destination=result.ChallengeParameters?.CODE_DELIVERY_DESTINATION;
     if(email&&typeof destination==='string'){const el=content.querySelector('.mfa-destination');el.textContent='Enviado para: '+destination;el.hidden=false;}
-    content.querySelector('.mfa-help').textContent=email?'O código vale por 10 minutos e é exclusivo desta entrada. Confira também o spam. Para receber outro, feche esta janela e entre novamente.':'Use o código atual do aplicativo autenticador.';
+    content.querySelector('.mfa-help').textContent=email?'O código vale por até 15 minutos após o envio, somente para esta entrada. Confira a pasta de spam. Para receber outro código, feche esta janela e entre novamente.':'Use o código atual do aplicativo autenticador.';
     let complete=false,busy=false;
     dialog.addEventListener('close',()=>{content.textContent='';if(!complete)reject(new Error(email?'Entre novamente para receber um novo código por e-mail.':'Verificação cancelada.'));},{once:true});
     dialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();});

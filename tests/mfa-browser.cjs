@@ -11,7 +11,7 @@ const cases = [
   ['empresa'], ['senha-invalida'], ['primeiro-acesso'], ['desafio-nao-suportado'],
   ...['EMAIL_OTP','SOFTWARE_TOKEN_MFA'].flatMap(type =>
     ['valido','invalido-e-reenvio','cancelado','servico-indisponivel'].map(mode=>[mode,type])),
-  ['primeiro-com-mfa','EMAIL_OTP'], ['codigo-incompleto','EMAIL_OTP'], ['codigo-expirado','SOFTWARE_TOKEN_MFA'],
+  ['primeiro-com-mfa','EMAIL_OTP'], ['codigo-incompleto','EMAIL_OTP'], ['codigo-expirado','EMAIL_OTP'], ['codigo-expirado','SOFTWARE_TOKEN_MFA'],
   ['sem-token','EMAIL_OTP'], ['recarregar-valido','EMAIL_OTP'], ['recarregar-revogado','EMAIL_OTP'],
   ['sem-comprovacao','EMAIL_OTP'], ['status-indisponivel','SOFTWARE_TOKEN_MFA'], ['master-sem-desafio']
 ];
@@ -31,7 +31,7 @@ async function run(browser,mode,type) {
   const user='canonical-test-user';
   const session='mock-session-long-enough-'+mode;
   const pass='Ficticia-teste-1!';
-  const good='998877';
+  const good=type==='EMAIL_OTP'?'048261':'998877';
   const idToken=token(master);
   const success={AuthenticationResult:{IdToken:idToken,AccessToken:'synthetic-access',ExpiresIn:1200}};
   const challenge={ChallengeName:type,Session:session,ChallengeParameters:{USERNAME:user,CODE_DELIVERY_DESTINATION:'m***@example.invalid'}};
@@ -150,6 +150,9 @@ async function run(browser,mode,type) {
       await wait('#mfaCode');
       await inaccessible();
       assert.match(await $('dialog').innerText(),type==='EMAIL_OTP'?/e-mail/i:/autenticador/i);
+      const hint=await $('dialog .mfa-help').innerText();
+      if(type==='EMAIL_OTP')assert.match(hint,/até 15 minutos após o envio/);
+      else assert.doesNotMatch(hint,/minutos|e-mail/);
       const submit=async code=>{await $('#mfaCode').fill(code);await $('dialog form button[type=submit]').click()};
       if(mode==='codigo-incompleto'){
         await submit('1234');
@@ -200,6 +203,25 @@ async function run(browser,mode,type) {
   const browser=await chromium.launch({headless:true,executablePath:process.env.JP_TEST_CHROMIUM,args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND','--disable-quic']});
   let passes=0;
   try{
+    // O código deve ser um único texto copiável, sem imagens ou links externos.
+    const html=fs.readFileSync(path.join(__dirname,'../infra/security/email-mfa.html'),'utf8');
+    assert.equal((html.match(/\{####\}/g)||[]).length,1);
+    assert.ok(html.length<=20000);
+    assert.doesNotMatch(html,/<(?:script|img|iframe|form|link|a)\b|https?:|url\(/i);
+    const preview=await browser.newPage({offline:true});
+    try{
+      await preview.setContent(html.replace('{####}','048261'));
+      assert.match(await preview.locator('body').innerText(),/até 15 minutos/);
+      for(const width of [320,390,640]){
+        await preview.setViewportSize({width,height:640});
+        const code=preview.getByText('048261',{exact:true});
+        assert.equal(await code.count(),1);
+        assert.ok(await code.isVisible());
+        assert.equal(await code.innerText(),'048261');
+        assert.ok(await code.evaluate(el=>parseFloat(getComputedStyle(el).fontSize)>=32));
+        assert.ok(await preview.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+      }
+    }finally{await preview.close()}
     const pending=[...cases];
     await Promise.all([1,2,3].map(async()=>{while(pending.length){const c=pending.shift();try{await run(browser,...c);console.log('PASS',...c);passes++}catch(e){console.log('FAIL',...c,e.message)}}}));
     console.log(passes+'/'+cases.length,'casos aprovados. Chromium local, rede simulada.');
