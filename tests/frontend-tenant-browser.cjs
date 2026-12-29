@@ -39,8 +39,6 @@ module.exports=async function runTenantBrowser({browser,origin,output}){
     await context.route(url=>url.origin!==origin,async route=>{
       const request=route.request(),url=new URL(request.url()),body=request.postData()?request.postDataJSON():{};
       const json=(status,payload)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(payload)});
-    if(url.pathname==='/api/seguranca/status')return json(200,{ok:true,verified:true,enrolled:true});
-    if(url.pathname==='/api/jpged/certificado')return json(200,{ok:true,certificate:null});
     if(url.pathname==='/auth/resolver')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,username:request.postDataJSON().login})});
       if(url.hostname.startsWith('cognito-idp.')){
         const operation=request.headers()['x-amz-target']||'';
@@ -64,8 +62,16 @@ module.exports=async function runTenantBrowser({browser,origin,output}){
       const selected=request.headers()['x-empresa-id'];
       result.requests.push({kind:'api',path:url.pathname,method:request.method(),session,selected});
       if(!authorized||request.headers().authorization!==`Bearer ${token}`)return json(401,{ok:false,error:'Sessão sintética não autenticada.'});
+      if(url.pathname==='/api/seguranca/status'){assert.equal(role,'MASTER');return json(200,{ok:true,enrolled:true,verified:true});}
+      if(url.pathname==='/api/jpged/certificado')return json(200,{ok:true,certificate:null,isolated:true});
+      if(url.pathname==='/api/kits'||url.pathname.endsWith('/unidades')||url.pathname.endsWith('/unidades/cadastro'))return json(200,{ok:true,items:[]});
       if(role!=='MASTER'&&selected&&selected!==company.id)return json(403,{ok:false,error:'Empresa não autorizada nesta sessão sintética.'});
       if(url.pathname==='/api/empresas'&&request.method()==='GET')return json(200,{ok:true,items:role==='MASTER'?companies:[company]});
+      if(/^\/api\/empresas\/[^/]+$/.test(url.pathname)&&request.method()==='GET'){
+        const id=url.pathname.split('/').pop();
+        if(role!=='MASTER'&&id!==company.id)return json(403,{ok:false});
+        return json(200,{ok:true,item:companies.find(item=>item.id===id)});
+      }
       if(url.pathname==='/api/empresas'&&request.method()==='POST'){
         assert.equal(role,'MASTER');assert.match(body.requestId,/^[a-f0-9-]{36}$/);assert.ok(!Object.keys(body).some(key=>/senha|password|secret/i.test(key)));createRequest=body;
         const saved={...body,id:'EMPRESA-NOVA-SINTETICA',acessoStatus:'ativo',_version:1};delete saved.requestId;companies.push(saved);workers[saved.id]=[];
@@ -92,6 +98,7 @@ module.exports=async function runTenantBrowser({browser,origin,output}){
       if(url.pathname==='/api/trabalhadores')return json(200,{ok:true,items:workers[selected]||[]});
       if(url.pathname==='/api/fichas')return json(200,{ok:true,items:[]});
       if(url.pathname==='/api/epis'&&request.method()==='GET')return json(200,{ok:true,items:catalog});
+      if(url.pathname==='/api/epis/catalogo')return json(200,{ok:true,items:catalog.map(item=>({...item,nomeCurto:item.nomeCurto||item.descricao})),page:1,pages:1,total:catalog.length});
       if(url.pathname==='/api/epis'&&request.method()==='POST'){
         assert.equal(body.tipo,'sem_ca');assert.equal(body.ca,'');assert.equal(body.validade,'');assert.ok(!Object.hasOwn(body,'empresaId'));
         const item={...body,id:'EQUIPAMENTO-SEM-CA-SINTETICO',semCA:true,catalogoCompartilhado:true};catalog.push(item);return json(200,{ok:true,item,reutilizado:false});
@@ -118,7 +125,7 @@ module.exports=async function runTenantBrowser({browser,origin,output}){
   }
   async function login(app,password){await app.page.locator('#username').fill(app.company?.login||'master-sintetico');await app.page.locator('#password').fill(password);await app.page.locator('#loginButton').click();}
   async function loaded(page){await page.locator('#appShell:not(.hidden)').waitFor();await page.waitForFunction(()=>document.getElementById('empresaAtivaSelect').options.length>1);}
-  async function navigate(page,screen){const mobile=await page.locator('#menuToggle').isVisible();if(mobile)await page.locator('#menuToggle').click();await page.locator(`.nav [data-screen="${screen}"]`).click();if(mobile)await page.locator('#primarySidebar').waitFor({state:'hidden'});}
+  async function navigate(page,screen){const mobile=page.viewportSize().width<=1024;if(mobile)await page.locator('#menuToggle').click();await page.locator(`.nav [data-screen="${screen}"]`).click();if(mobile)await page.locator('#primarySidebar').waitFor({state:'hidden'});}
   async function checkAccountHeader(page,hasLogo){
     await page.locator(hasLogo?'#userAvatarImage:not(.hidden)':'#userAvatarFallback:not(.hidden)').waitFor();
     assert.equal(await page.locator('.app-header #logoutButton').isVisible(),true);
@@ -149,7 +156,7 @@ module.exports=async function runTenantBrowser({browser,origin,output}){
     await inspect(master.page,'desktop-master-empresas');passed('Master cadastra empresa, normaliza logotipo transparente e exibe acesso inicial descartável');
 
     assert.equal(await master.page.locator('#empresasList').isVisible(),false);await navigate(master.page,'empresas-cadastradas');assert.ok(await master.page.locator('#empresasList').isVisible());
-    await master.page.locator('[data-edit-company="EMPRESA-NOVA-SINTETICA"]').click();await master.page.locator('#company-edit-login').fill('ivr-sintetica');await master.page.locator('#companyEditForm button').click();await master.page.waitForSelector('dialog',{state:'detached'});assert.equal(companies.find(x=>x.id==='EMPRESA-NOVA-SINTETICA').login,'ivr-sintetica');
+    await master.page.locator('[data-edit-company="EMPRESA-NOVA-SINTETICA"]').click();await master.page.locator('#company-edit-login').fill('ivr-sintetica');await master.page.locator('#companyEditForm button[type=submit]').click();await master.page.waitForSelector('dialog',{state:'detached'});assert.equal(companies.find(x=>x.id==='EMPRESA-NOVA-SINTETICA').login,'ivr-sintetica');
     await master.page.locator('[data-reset-company="EMPRESA-NOVA-SINTETICA"]').click();await master.page.locator('#companyResetName').fill('INCORRETO');await master.page.locator('#companyResetConfirm').click();await master.page.waitForFunction(()=>document.querySelector('.dialog-message')?.textContent.includes('Confirme'));assert.equal(resetRequest,undefined);
     await master.page.locator('#companyResetName').fill('NOVA EMPRESA CLIENTE SINTÉTICA');await master.page.locator('#companyResetConfirm').click();await master.page.waitForSelector('#resetInitialPassword');assert.equal(await master.page.locator('#resetInitialPassword').inputValue(),'11222333');assert.equal(await master.page.locator('#resetInitialPassword').getAttribute('type'),'password');await master.page.locator('.dialog-close').click();passed('Empresas Cadastradas separa a lista; Master edita login e restaura senha com confirmação');
 
@@ -218,11 +225,10 @@ module.exports=async function runTenantBrowser({browser,origin,output}){
     passed('matrícula alfanumérica de 729 caracteres mantém letras, números e zeros no cadastro, Excel e lista móvel');
 
     await navigate(second.page,'epis');await second.page.locator('#epiSemCa').check();assert.equal(await second.page.locator('#caInput').isVisible(),false);assert.equal(await second.page.locator('#epiValidade').isVisible(),false);
-    await second.page.locator('#epiNome').fill('UNIFORME COMPARTILHADO SINTÉTICO');await second.page.locator('#epiFabricante').fill('FABRICANTE SINTÉTICO');await second.page.locator('#epiModelo').fill('Modelo de teste');await second.page.locator('#epiTamanho').fill('G');
-    await second.page.locator('#epiForm button[type="submit"]').click();await second.page.waitForFunction(()=>document.getElementById('episList').textContent.includes('UNIFORME COMPARTILHADO SINTÉTICO'));await second.page.locator('#epiSemCa').check();await inspect(second.page,'mobile-equipamento-sem-ca');
-    await navigate(beta.page,'epis');await beta.page.locator('#screen-epis .topbar button').click();await beta.page.waitForFunction(()=>document.getElementById('episList').textContent.includes('UNIFORME COMPARTILHADO SINTÉTICO'));
-    await navigate(master.page,'epis');await master.page.locator('#screen-epis .topbar button').click();await master.page.waitForFunction(()=>document.getElementById('episList').textContent.includes('UNIFORME COMPARTILHADO SINTÉTICO'));await inspect(master.page,'desktop-catalogo-compartilhado');
-    assert.ok(!(await beta.page.locator('#episList').innerText()).includes(companyA.nome));passed('equipamento sem CA entra no catálogo comum e fica disponível à outra empresa e ao Master sem autoria');
+    await second.page.locator('#epiEnquadramento').selectOption('uniforme');await second.page.locator('#epiNome').fill('UNIFORME COMPARTILHADO SINTÉTICO');await second.page.locator('#epiFabricante').fill('FABRICANTE SINTÉTICO');await second.page.locator('#epiModelo').fill('Modelo de teste');await second.page.locator('#epiTamanho').fill('G');
+    await second.page.locator('#epiForm button[type="submit"]').click();await second.page.waitForFunction(()=>document.getElementById('appMessage').textContent.includes('Equipamento incluído'));await second.page.locator('#epiSemCa').check();await inspect(second.page,'mobile-equipamento-sem-ca');
+    for(const target of [second.page,beta.page,master.page]){await navigate(target,'epis');await target.locator('#openEquipmentCatalog').click();await target.waitForFunction(()=>document.getElementById('epiCatalogRows').textContent.includes('UNIFORME COMPARTILHADO SINTÉTICO'));assert.ok(!(await target.locator('#epiCatalogRows').innerText()).includes(companyA.nome));await target.locator('.epi-catalog-dialog .dialog-close').click();}
+    await inspect(master.page,'desktop-catalogo-compartilhado');passed('equipamento sem CA entra no catálogo comum e fica disponível à outra empresa e ao Master sem autoria');
 
     await alpha.page.locator('#logoutButton').click();assert.equal(await alpha.page.evaluate(()=>sessionStorage.getItem('jp-v12-auth')),null);
     assert.equal(await alpha.page.locator('#userAvatarImage').getAttribute('src'),null);

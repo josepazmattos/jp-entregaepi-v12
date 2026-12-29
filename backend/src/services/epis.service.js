@@ -2,6 +2,7 @@ import { equipmentName } from './equipment-name.js';
 import { createHash } from 'node:crypto';
 import { httpError } from '../middleware/auth.js';
 import { textField } from '../routes/_helpers.js';
+import { classifyEquipment } from './equipment-classification.js';
 import { normalizarCA } from './caepi.service.js';
 
 const compare = new Intl.Collator('pt-BR', { sensitivity: 'base', numeric: true });
@@ -19,6 +20,7 @@ export function normalizeEquipment(body = {}) {
   return {
     tipo,
     semCA: tipo === 'sem_ca',
+    ...classifyEquipment({tipo, enquadramento:body.enquadramento}),
     catalogoCompartilhado: true,
     ca: tipo === 'sem_ca' ? '' : ca,
     descricao,
@@ -51,6 +53,7 @@ export function publicEquipment(item) {
     id: item.id,
     tipo,
     semCA: tipo === 'sem_ca',
+    ...(item.enquadramento ? {enquadramento:item.enquadramento} : {}),
     catalogoCompartilhado: true,
     ca: tipo === 'sem_ca' ? '' : ca,
     descricao,
@@ -79,4 +82,12 @@ export function findEquipment(records, data) {
   const key = equipmentKey(data);
   return records.filter(item => equipmentKey(item) === key)
     .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || String(a.id).localeCompare(String(b.id)))[0] || null;
+}
+
+// New registrations have one shared record per CA, regardless of model/size.
+// Existing historical records and IDs are never rewritten or removed.
+export function findRegisteredCA(records, ca) {
+  const normalized=normalizarCA(ca);if(!normalized)return null;
+  return records.filter(item=>item.tipo!=='sem_ca'&&item.semCA!==true&&normalizarCA(item.ca)===normalized)
+    .sort((a,b)=>String(a.createdAt||'').localeCompare(String(b.createdAt||''))||String(a.id).localeCompare(String(b.id)))[0]||null;
 }

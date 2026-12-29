@@ -4,9 +4,10 @@ import {readFileSync} from 'node:fs';
 import { pdflibAddPlaceholder } from '@signpdf/placeholder-pdf-lib';
 import { documentContent, documentHash } from './document-integrity.js';
 import { httpError } from '../middleware/auth.js';
+import { equipmentCaLabel, equipmentPrintName } from './equipment-classification.js';
 
 // Generated on the server from the saved record, never from a client-supplied PDF.
-export async function buildSigningPdf(ficha, certificate) {
+export async function buildSigningPdf(ficha, certificate = null) {
   const doc = await PDFDocument.create();
   doc.registerFontkit(fontkit);
   const font = await doc.embedFont(readFileSync(new URL('../data/fonts/DejaVuSerif.ttf',import.meta.url)),{subset:true}), bold = await doc.embedFont(readFileSync(new URL('../data/fonts/DejaVuSerif-Bold.ttf',import.meta.url)),{subset:true});
@@ -30,8 +31,18 @@ export async function buildSigningPdf(ficha, certificate) {
     }
     return out;
   }
-  function text(value, { size = 11, type = font, center = false, gap = 4 } = {}) {
-    for (const line of lines(value, available, size, type)) { ensure(size * 1.35); page.drawText(line, { x: center ? (width - type.widthOfTextAtSize(line, size)) / 2 : margin, y: y - size, size, font: type }); y -= size * 1.35; }
+  function text(value, { size = 11, type = font, center = false, justify = false, gap = 4 } = {}) {
+    const wrapped=lines(value, available, size, type);
+    for (const [index,line] of wrapped.entries()) {
+      ensure(size * 1.35);
+      const words=line.split(' ');
+      if(justify && !center && words.length>1 && index<wrapped.length-1 && wrapped[index+1]){
+        const space=(available-words.reduce((sum,word)=>sum+type.widthOfTextAtSize(word,size),0))/(words.length-1);
+        let x=margin;
+        for(const word of words){page.drawText(word,{x,y:y-size,size,font:type});x+=type.widthOfTextAtSize(word,size)+space;}
+      } else page.drawText(line, { x: center ? (width - type.widthOfTextAtSize(line, size)) / 2 : margin, y: y - size, size, font: type });
+      y -= size * 1.35;
+    }
     y -= gap;
   }
   newPage();
@@ -44,15 +55,26 @@ export async function buildSigningPdf(ficha, certificate) {
     page.drawImage(image, { x: margin, y: y - 48, width: dims.width, height: dims.height });
     y -= 55;
   }
-  text('FICHA DE CONTROLE DE EQUIPAMENTOS DE PROTEÇÃO INDIVIDUAL', { size: 14, type: bold, center: true, gap: 12 });
+  text(ficha.modeloFicha?.titulo || 'FICHA DE CONTROLE DE EQUIPAMENTOS DE PROTEÇÃO INDIVIDUAL', { size: 14, type: bold, center: true, gap: 12 });
   text(`Empresa: ${company.nome || ''}    ${company.inscricaoTipo==='CAEPF'?'CAEPF':'CNPJ'}: ${company.cnpj || ''}`, { type: bold });
   text(`Trabalhador: ${worker.nomeCompleto || ficha.trabalhadorNome}    CPF: ${worker.cpf || ''}`);
   text(`Função: ${worker.funcao || ''}    Matrícula eSocial: ${worker.matriculaESocial || ''}`);
   text(`Movimentação: ${ficha.tipo}    Data: ${ficha.data}    Ficha: ${ficha.numero || ficha.id}`, { size: 10, gap: 12 });
+  if(ficha.status==='cancelada')text('FICHA CANCELADA - '+(ficha.motivoCancelamento||''),{type:bold});
+  if(!certificate)text('CÓPIA PARA CONSULTA - SEM CERTIFICAÇÃO DIGITAL NESTE ARQUIVO',{type:bold,size:9});
+  if(ficha.modeloFicha?.id?.startsWith('JP-EPI-2026.11')){
+    text(`Endereço: ${company.endereco||'Não informado'} · ${company.localidade||''}/${company.uf||''}${company.cep?' · CEP: '+company.cep:''}`,{size:10});
+    const admission=String(worker.dataAdmissao||'').replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3/$2/$1');
+    text(`Setor: ${worker.setor||'Não informado'} · Admissão: ${admission||'Não informada'}`,{size:10});
+  }
   text('TERMO DE RESPONSABILIDADE', { type: bold, size: 13, center: true, gap: 8 });
-  text(ficha.modeloFicha?.termoResponsabilidade || '', { size: 11 });
+  text(ficha.modeloFicha?.termoResponsabilidade || '', { justify:true,size: ficha.modeloFicha?.id==='JP-FICHA-20261031-RESPONSABILIDADE'?9:ficha.modeloFicha?.id?.startsWith('JP-EPI-2026.11')?9.5:11 });
+  if(ficha.modeloFicha?.termoAssinatura)text('Confirmação da assinatura eletrônica: '+ficha.modeloFicha.termoAssinatura,{justify:true,size:9.5,gap:8});
+  if(ficha.modeloFicha?.id?.startsWith('JP-EPI-2026.11') && ficha.orientacao?.confirmada)text(`Orientação registrada em ${ficha.orientacao.data} por ${ficha.orientacao.responsavel}${ficha.orientacao.referencia?'. Referência: '+ficha.orientacao.referencia:''}`,{size:10});
   text(`${company.localidade || worker.localidade || ''}${company.uf ? '/' + company.uf : ''} — ${ficha.data}`, { type: bold, gap: 10 });
   const imageUrl = bio.realFingerImage;
+  const facial=bio.metodo==='AWS_REKOGNITION_FACE_LIVENESS';
+  if(facial)text('ASSINATURA BIOMÉTRICA FACIAL VERIFICADA',{center:true,type:bold,size:10});
   if (/^data:image\/(png|jpeg);base64,/.test(imageUrl || '')) {
     ensure(112); const bytes = Buffer.from(imageUrl.split(',')[1], 'base64');
     const img = imageUrl.startsWith('data:image/png') ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
@@ -60,7 +82,8 @@ export async function buildSigningPdf(ficha, certificate) {
     page.drawImage(img, { x: (width - dims.width) / 2, y: y - dims.height, width: dims.width, height: dims.height }); y -= dims.height + 5;
   }
   text(worker.nomeCompleto || ficha.trabalhadorNome, { center: true, type: bold });
-  text(`Biometria confirmada em ${bio.signedAt} · ${bio.dedo}`, { center: true, size: 8, gap: 12 });
+  const confirmation=ficha.status==='pendente'?'Não assinada':bio.verificada===true?(facial?'Biometria facial':'Biometria confirmada'):'Registro sem conferência biométrica';
+  text(`${confirmation}${bio.signedAt?' em '+bio.signedAt:''}${bio.dedo?' · '+bio.dedo:''}`, { center: true, size: 8, gap: 12 });
   const cols = [30, 179, 67, 64, 64, available - 404];
   function row(values, heading = false) {
     const all = values.map((value, i) => lines(value, cols[i] - 8, 9, heading ? bold : font));
@@ -73,14 +96,32 @@ export async function buildSigningPdf(ficha, certificate) {
   }
   function tableHeader() { row(['Qtd.','Equipamento','CA','Entrega','Devolução','Confirmação'], true); }
   tableHeader();
-  for (const item of ficha.itens) row([item.quantidade, item.epiNome || item.epiDescricao, item.semCA ? 'Sem CA' : item.ca, item.datasMovimentacao?.entrega || '', item.datasMovimentacao?.devolucao || '', 'Biometria confirmada']);
+  for (const item of ficha.itens) row([item.quantidade, equipmentPrintName(item), equipmentCaLabel(item), item.datasMovimentacao?.entrega || '', item.datasMovimentacao?.devolucao || '', confirmation]);
   y -= 12;
-  text(`Certificação digital: ${certificate.subject}\nIdentificador da confirmação biométrica: ${bio.id}\nConteúdo confirmado (SHA-256): ${documentHash(ficha)}`, { size: 8 });
-  if(certificate.kind==='e-CPF')text(`Certificado de pessoa física · CPF do assinante: ${certificate.cpf}`,{size:8});
-  text('Preserve este arquivo original. Uma impressão em papel ou uma nova impressão em PDF não preserva a assinatura digital incorporada.', { size: 8 });
+  // Only the printed appearance is abbreviated. Full subject remains in the
+  // PDF signature dictionary/CMS; complete evidence is still embedded below.
+  if(certificate){
+  const subject=String(certificate.subject||''),commonName=subject.match(/(?:^|\n)CN=([^\n]+)/)?.[1];
+  const signer=(commonName||(!subject.includes('=')?subject:'Titular identificado no certificado')).replace(/:\d{11,14}$/,'');
+  const authentication=[
+    {value:'AUTENTICAÇÃO DA FICHA',size:8.5,type:bold},
+    {value:`Certificação digital: ${signer} · ${certificate.kind||'A1'}`,size:8,type:font},
+    {value:`Confirmação biométrica: ${bio.id}`,size:7.5,type:font},
+    {value:`SHA-256 do conteúdo: ${documentHash(ficha)}`,size:7.5,type:font},
+    {value:'A assinatura digital está no PDF original. Preserve o arquivo baixado do JPGED.',size:7.5,type:font}
+  ].flatMap(item=>lines(item.value,available-16,item.size,item.type).map(value=>({...item,value})));
+  const authenticationHeight=16+authentication.reduce((sum,item)=>sum+item.size*1.35,0);
+  ensure(authenticationHeight);
+  page.drawRectangle({x:margin,y:y-authenticationHeight,width:available,height:authenticationHeight,color:rgb(.97,.98,.97),borderWidth:.5,borderColor:rgb(.65,.72,.68)});
+  let authenticationY=y-8;
+  for(const item of authentication){page.drawText(item.value,{x:margin+8,y:authenticationY-item.size,size:item.size,font:item.type});authenticationY-=item.size*1.35;}
+  y-=authenticationHeight;
   const evidence = { schema: 'JPGED-1', document: documentContent(ficha), documentHash: documentHash(ficha), biometric: { id: bio.id, signedAt: bio.signedAt, finger: bio.dedo, proof: bio.proof, proofSignature: bio.proofSignature, publicKey: bio.publicKey } };
+  if(facial)Object.assign(evidence.biometric,{method:bio.metodo,keyArn:bio.keyArn,acceptance:bio.aceiteTermo});
   await doc.attach(Buffer.from(JSON.stringify(evidence)), 'evidencias-jpged.json', { mimeType: 'application/json', description: 'Conteúdo confirmado e prova biométrica. Sem template biométrico.' });
+  }
   doc.getPages().forEach((p, i, pages) => p.drawText(`JPGED · ${ficha.numero || ficha.id} · Página ${i+1}/${pages.length}`, { x: margin, y: 20, size: 8, font }));
+  if(!certificate)return {pdf:Buffer.from(await doc.save())};
   pdflibAddPlaceholder({ pdfDoc: doc, reason: 'Registro das movimentações de EPI confirmadas biometricamente', contactInfo: '', name: clean(certificate.subject), location: clean(company.localidade || ''), signatureLength: 65536, subFilter: 'ETSI.CAdES.detached', appName: 'JPGED' });
   const pdf = Buffer.from(await doc.save({ useObjectStreams: false }));
   const source = pdf.toString('latin1'), range = /\/ByteRange\s*\[\s*0\s+\/\*{10}\s+\/\*{10}\s+\/\*{10}\s*\]/.exec(source);

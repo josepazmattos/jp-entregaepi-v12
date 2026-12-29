@@ -9,13 +9,16 @@
   ].map(Object.freeze));
   const MAX_IMAGE_BYTES=150*1024;
   const RUNTIME_DIAGNOSTICS=Object.freeze({
-    JAVA_NOT_FOUND:Object.freeze({title:'Java não localizado',message:'O Java necessário não foi localizado. Em Biometria, use Baixar instalador completo e execute o arquivo. O pacote prepara o Java automaticamente, sem configurações manuais.'}),
-    JAVA_ARCH_MISMATCH:Object.freeze({title:'Java e SDK com arquiteturas diferentes',message:'O Java e o SDK instalados não combinam. Em Biometria, execute o instalador completo para preparar os componentes compatíveis automaticamente.'}),
-    SDK_NOT_FOUND:Object.freeze({title:'SDK NITGEN não localizado',message:'O SDK eNBioBSP com o componente Java não foi localizado. Em Biometria, use Baixar instalador completo e execute o arquivo. Não é necessário informar serial nem localizar arquivos.'}),
-    SDK_DLL_NOT_FOUND:Object.freeze({title:'Bibliotecas do SDK NITGEN ausentes',message:'Faltam componentes do SDK NITGEN. Em Biometria, execute o instalador completo para preparar os arquivos necessários automaticamente.'}),
-    SDK_ARCH_MISMATCH:Object.freeze({title:'Bibliotecas NITGEN incompatíveis entre si',message:'Os componentes NITGEN instalados não combinam. Em Biometria, execute o instalador completo para preparar a versão compatível com o Hamster DX.'})
+    NITGEN_15:Object.freeze({title:'SDK NITGEN não inicializou',message:'O SDK instalado recusou a inicialização (NITGEN_15). Use Reparar biometria para localizar e verificar as instalações existentes. Se o código continuar, o suporte precisa conferir o SDK; repetir a captura não resolve esse erro.'}),
+    NITGEN_24:Object.freeze({title:'SDK NITGEN expirado',message:'O SDK informou versão expirada (NITGEN_24). É necessário um SDK válido do fabricante para continuar.'}),
+    JAVA_NOT_FOUND:Object.freeze({title:'Java não localizado',message:'O Java necessário não foi localizado. O reparo procura programas já instalados; a instalação inicial do componente precisa ser preparada pelo suporte JP.'}),
+    JAVA_ARCH_MISMATCH:Object.freeze({title:'Java e SDK com arquiteturas diferentes',message:'O Java e o SDK instalados não combinam. Use Reparar biometria para procurar outra instalação compatível. Se persistir, o suporte JP precisa conferir os componentes.'}),
+    SDK_NOT_FOUND:Object.freeze({title:'SDK NITGEN não localizado',message:'O SDK eNBioBSP com o componente Java não foi localizado. Use Reparar biometria para procurar instalações existentes. Se não houver um SDK instalado, o suporte JP precisa preparar a instalação inicial.'}),
+    SDK_DLL_NOT_FOUND:Object.freeze({title:'Bibliotecas do SDK NITGEN ausentes',message:'Faltam componentes do SDK NITGEN. Use Reparar biometria para procurar outra instalação completa. Se persistir, o suporte JP precisa conferir o SDK.'}),
+    SDK_ARCH_MISMATCH:Object.freeze({title:'Bibliotecas NITGEN incompatíveis entre si',message:'Os componentes NITGEN instalados não combinam. Use Reparar biometria para procurar outra instalação compatível com o Hamster DX.'})
   });
   const MESSAGES={
+    BIO_PLATFORM:'A captura e a assinatura com o leitor NITGEN exigem um computador Windows com JP Biometria instalado. Neste dispositivo, você pode gerenciar cadastros, consultar fichas e abrir ou imprimir os documentos. A digital do celular não substitui o leitor cadastrado.',
     BIO_BUSY:'Já existe uma operação com o leitor em andamento. Aguarde sua conclusão.',
     BIO_CANCELLED:'A operação com o leitor foi cancelada.',
     BIO_TIMEOUT:'O agente local não respondeu no prazo. A captura não foi repetida automaticamente. Confira o agente e tente novamente.',
@@ -24,7 +27,7 @@
     BIO_PERMISSION_REQUIRED:'Clique em Permitir e verificar leitor e autorize o acesso local, se o navegador solicitar. Com a permissão concedida, a verificação será automática nos próximos acessos.',
     BIO_PROTOCOL:'Um serviço respondeu, mas não confirmou o protocolo do JP Biometria. Confira se o agente correto está aberto.',
     BIO_NOT_READY:'O agente respondeu, mas não confirmou um leitor pronto. Feche o diagnóstico NITGEN se ele estiver usando o leitor e verifique novamente.',
-    BIO_AGENT_UPDATE:'O componente local precisa ser atualizado. Em Biometria, use Baixar instalador completo e execute o arquivo. Ao voltar ao site, o indicador será atualizado automaticamente.',
+    BIO_AGENT_UPDATE:'O componente local precisa ser atualizado. Em Biometria, use Reparar biometria e execute o arquivo. Ao voltar ao site, o indicador será atualizado automaticamente.',
     BIO_CHECKING:'O agente ainda está verificando o leitor. Aguarde alguns segundos e clique em Verificar leitor novamente.',
     BIO_RUNTIME:'O componente local está atualizado, mas a configuração de Java ou SDK impede a captura.',
     BIO_HTTP:'O agente local respondeu com erro. Confira o agente neste computador antes de repetir a operação.',
@@ -36,6 +39,17 @@
     BIO_FINGER:'Selecione o dedo utilizado na captura.'
   };
   function failure(code,details={}){return Object.assign(new Error(MESSAGES[code]||MESSAGES.BIO_CAPTURE_FAILED),{code,...details});}
+  function platformSupport(nav=root.navigator||{}){
+    const ua=nav.userAgent||'',platform=nav.userAgentData?.platform||nav.platform||'';
+    if(/Android|iPhone|iPad|iPod/i.test(ua)||(/Mac/i.test(platform)&&nav.maxTouchPoints>1))return false;
+    if(/Windows|Win32|Win64/i.test(platform+' '+ua))return true;
+    if(/Mac|Linux|CrOS/i.test(platform+' '+ua))return false;
+    return null; // Unknown platforms can still request an explicit connection.
+  }
+  function loopbackRequestOptions(RequestClass=root.Request){
+    try{new RequestClass('http://127.0.0.1:8789/status',{targetAddressSpace:'loopback'});return {targetAddressSpace:'loopback'};}
+    catch{return {};}
+  }
   function safeCode(value){return typeof value==='string'&&/^[A-Z0-9_:-]{1,60}$/.test(value)?value:undefined;}
   function versionAtLeast(value,minimum){const left=value.split(/[.+-]/).slice(0,3).map(Number),right=minimum.split('.').map(Number);for(let i=0;i<3;i++){if((left[i]||0)>right[i])return true;if((left[i]||0)<right[i])return false;}return true;}
   function unavailableError(status){
@@ -62,7 +76,8 @@
     const runtimeIssue=runtimeCode?RUNTIME_DIAGNOSTICS[runtimeCode]:null;
     const busy=body.busy===true,checking=body.checking===true;
     const ready=body.ok===true&&captureAvailable&&detected&&!busy&&!checking&&!runtimeIssue;
-    return Object.freeze({port,service:'JP Biometria',version:validVersion?version:'Não informada',recognized:true,
+    const devicePublicKey=body.capabilities?.sharedEnrollment===true&&typeof body.biometricPublicKey==='string'&&body.biometricPublicKey.length<500?body.biometricPublicKey:'';
+    return Object.freeze({port,service:'JP Biometria',version:validVersion?version:'Não informada',recognized:true,devicePublicKey,sharedEnrollmentAvailable:!!devicePublicKey,
       ready,compatible,captureAvailable,certificatesAvailable:body.capabilities?.certificates===true,documentHashAvailable:body.capabilities?.documentHash===true,enrollmentImageAvailable:compatible&&versionAtLeast(version,'12.9.1')&&body.capabilities?.templates===true,verificationAvailable:compatible&&body.capabilities?.verify===true&&body.capabilities?.templates===true,upgradeRequired:!compatible,busy,checking,readerDetected:detected,sdkMissing,
       runtimeCode,runtimeTitle:runtimeIssue?.title||'',runtimeMessage:runtimeIssue?.message||'',
       deviceName:nitgen&&device.length<=80&&/^[\w .()\/-]+$/.test(device)?device:'Leitor NITGEN',
@@ -79,11 +94,13 @@
     try{return JSON.parse(text);}catch(error){throw failure('BIO_PROTOCOL');}
   }
   function createClient(options={}){
+    const addressOptions=loopbackRequestOptions();
     const fetcher=options.fetch||((...args)=>root.fetch(...args));
     const queryPermission=options.queryPermission||(()=>root.navigator?.permissions?.query({name:'loopback-network'}));
     const statusTimeout=options.statusTimeout||800,primaryStatusTimeout=options.primaryStatusTimeout||8000,captureTimeout=options.captureTimeout||35000;
     const checkingTimeout=options.checkingTimeout||8000,discoveryTimeout=options.discoveryTimeout||20000,pollInterval=options.pollInterval||250;
-    let selected=null,operation=null,lastDiagnostics=[];
+    const now=options.now||(()=>root.performance?.now?.()??Date.now()),readyReuseMs=30000;
+    let selected=null,selectedAt=null,operation=null,lastDiagnostics=[];
     async function locked(callback,externalSignal,automatic=false){
       if(operation)throw failure('BIO_BUSY');
       const controller=new AbortController();operation=controller;
@@ -97,6 +114,7 @@
         if(automatic&&permission?.state!=='granted')throw failure('BIO_PERMISSION_REQUIRED');
         return await callback(controller.signal);
       }
+      catch(error){selectedAt=null;throw error;}
       finally{externalSignal?.removeEventListener('abort',abort);if(operation===controller)operation=null;}
     }
     async function request(port,path,signal,timeout,maxBytes,requestOptions={}){
@@ -105,14 +123,14 @@
       const abort=()=>controller.abort();signal.addEventListener('abort',abort,{once:true});if(signal.aborted)controller.abort();
       const timer=setTimeout(()=>{timedOut=true;controller.abort();},timeout);
       try{
-        const response=await fetcher(`http://127.0.0.1:${port}${path}`,{method:'GET',...requestOptions,mode:'cors',credentials:'omit',cache:'no-store',redirect:'error',targetAddressSpace:'loopback',signal:controller.signal});
+        const response=await fetcher(`http://127.0.0.1:${port}${path}`,{method:'GET',...requestOptions,mode:'cors',credentials:'omit',cache:'no-store',redirect:'error',...addressOptions,signal:controller.signal});
         if(signal.aborted)throw failure('BIO_CANCELLED');
         if(!response.ok){
           const body=await readJson(response,16000,controller.signal).catch(()=>null);
           const agentCode=safeCode(body?.errorCode||body?.code);
           const error=failure('BIO_HTTP',{httpStatus:response.status,agentCode});
           if(agentCode==='BIOMETRIA_DIVERGENTE')error.message='A digital não corresponde ao cadastro. A ficha continua sem assinatura.';
-          if(agentCode==='BIOMETRIC_DEVICE_DIFFERENT')error.message='Esta digital foi cadastrada em outro computador. Cadastre-a neste computador antes de assinar.';
+          if(agentCode==='BIOMETRIC_DEVICE_DIFFERENT')error.message='Este agente antigo ainda não permite usar digitais de outro computador. Atualize o componente local em Biometria. Os cadastros salvos no aplicativo serão preservados.';
           const known={READER_BUSY:'O leitor está em uso. Aguarde a operação atual e tente novamente.',SDK_API_INCOMPATIBLE:'O SDK instalado não oferece a interface esperada pelo JP Biometria. Confira a instalação do componente Java NITGEN.',SDK_LOAD_FAILED:'Não foi possível carregar o SDK NITGEN. Confira Java e bibliotecas da mesma arquitetura.',READER_NOT_FOUND:'O SDK não localizou o leitor NITGEN. Confira a conexão USB.',CAPTURE_FAILED:'O SDK não concluiu a captura. Feche outros programas que estejam usando o leitor e tente novamente.'};
           if(Object.prototype.hasOwnProperty.call(known,agentCode))error.message=known[agentCode];
           if(/^NITGEN_[0-9]{1,10}$/.test(agentCode||''))error.message='O leitor NITGEN não concluiu a operação. Código: '+agentCode+'. Confira a posição do dedo e feche outros programas de captura antes de tentar novamente.';
@@ -129,10 +147,15 @@
         throw failure('BIO_NETWORK');
       }finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
     }
-    async function discover({signal,automatic=false,requireEnrollmentImage=false}={}){
+    async function discover({signal,automatic=false,requireEnrollmentImage=false,reuseRecent=false}={}){
       return locked(async operationSignal=>{
+        // Reuse only a recently confirmed connection. The POST still opens the
+        // physical reader and performs the full capture/verification. Manual
+        // diagnostics always probe; failures and cancellation expire this cache.
+        const age=selectedAt===null?Infinity:now()-selectedAt;
+        if(reuseRecent&&selected?.ready&&age>=0&&age<readyReuseMs&&(!requireEnrollmentImage||selected.enrollmentImageAvailable))return selected;
         const ports=selected?[selected.port,...PORTS.filter(port=>port!==selected.port)]:PORTS;
-        const diagnostics=[],deadline=Date.now()+discoveryTimeout;let recognized=null,winner=null,fatal=null;selected=null;
+        const diagnostics=[],deadline=Date.now()+discoveryTimeout;let recognized=null,winner=null,fatal=null;selected=null;selectedAt=null;
         const search=new AbortController(),abort=()=>search.abort();operationSignal.addEventListener('abort',abort,{once:true});
         if(operationSignal.aborted)search.abort();
         function pause(ms){return new Promise(resolve=>{if(search.signal.aborted)return resolve();const done=()=>{clearTimeout(timer);search.signal.removeEventListener('abort',done);resolve();};const timer=setTimeout(done,ms);search.signal.addEventListener('abort',done,{once:true});});}
@@ -163,7 +186,7 @@
           if(operationSignal.aborted)throw failure('BIO_CANCELLED');
           lastDiagnostics=diagnostics;
           if(fatal)throw fatal;
-          if(winner){selected=winner;return winner;}
+          if(winner){selected=winner;selectedAt=now();return winner;}
           if(recognized){selected=recognized;return recognized;}
           if(diagnostics.some(item=>item.code==='BIO_PROTOCOL'))throw failure('BIO_PROTOCOL');
           if(diagnostics.some(item=>item.code==='BIO_HTTP'))throw failure('BIO_HTTP');
@@ -182,6 +205,7 @@
         catch(error){if(error.code!=='BIO_HTTP'||![404,405].includes(error.httpStatus))throw error;response=await request(port,'/capture',operationSignal,captureTimeout,2*1024*1024,requestOptions);}
         if(!response||typeof response!=='object'||Array.isArray(response)||response.ok!==true)throw failure('BIO_CAPTURE_FAILED',{agentCode:safeCode(response?.code)});
         if(operationSignal.aborted)throw failure('BIO_CANCELLED');
+        selectedAt=now();
         // Older agents return a template even when requireTemplate=false. Keep
         // only image fields; the template must not enter UI state or diagnostics.
         return {ok:true,realFingerImage:response.realFingerImage,
@@ -195,10 +219,11 @@
       return locked(async operationSignal=>{
         const body=await request(selected.port,challenge.kind==='enroll'?'/api/enroll':'/api/signature',operationSignal,captureTimeout,2*1024*1024,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify(challenge)});
         if(!body?.ok||!body.proof||!body.proofSignature)throw failure('BIO_PROTOCOL');
+        selectedAt=now();
         return body;
       },signal);
     }
-    return Object.freeze({discover,capture,biometric,cancel(){operation?.abort();},clear(){operation?.abort();selected=null;lastDiagnostics=[];},getStatus:()=>selected,getDiagnostics:()=>lastDiagnostics.map(item=>({...item}))});
+    return Object.freeze({discover,capture,biometric,cancel(){if(operation){selectedAt=null;operation.abort();}},clear(){operation?.abort();selected=null;selectedAt=null;lastDiagnostics=[];},getStatus:()=>selected,getDiagnostics:()=>lastDiagnostics.map(item=>({...item}))});
   }
   function extractImage(body){
     if(!body||body.realFingerImage!==true)throw failure('BIO_IMAGE_MISSING');
@@ -260,7 +285,7 @@
     }catch(error){if(signal?.aborted)throw failure('BIO_CANCELLED');if(error.code&&MESSAGES[error.code])throw error;throw failure('BIO_IMAGE_INVALID');}
     finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);image.src='';}
   }
-  const exported=Object.freeze({PORTS,FINGERS,MAX_IMAGE_BYTES,createClient,normalizeStatus,extractImage,prepareCaptureImage,failure,unavailableError});
+  const exported=Object.freeze({PORTS,FINGERS,MAX_IMAGE_BYTES,createClient,normalizeStatus,extractImage,prepareCaptureImage,failure,unavailableError,platformSupport,loopbackRequestOptions});
   root.JP_BIOMETRIA=exported;
   if(typeof module==='object'&&module.exports)module.exports=exported;
 })(typeof window!=='undefined'?window:globalThis);

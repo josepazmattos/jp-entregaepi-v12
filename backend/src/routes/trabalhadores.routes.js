@@ -1,11 +1,13 @@
 import { Router } from 'express';
 import * as storage from '../db/store.js';
-import { list, get, create, update, listWithRevision, transact } from '../db/store.js';
-import { ok, fail, empresaIdFrom, objectBody, assertRecordAccess } from './_helpers.js';
+import { list, listForDisplay, get, create, update, listWithRevision, transact } from '../db/store.js';
+import { ok, fail, empresaIdFrom, objectBody, assertRecordAccess, recentListIds } from './_helpers.js';
 import { httpError, requireMaster } from '../middleware/auth.js';
 import { createBiometricsService } from '../services/biometria.service.js';
+import { facial } from '../services/facial-instance.js';
 import { sortWorkers } from '../services/trabalhadores.service.js';
 import { createWorkerImportService } from '../services/trabalhadores-import.service.js';
+import { companyForReport, workerForReport, workerEnrollmentSummary } from '../services/biometric-records.js';
 import { createLinksPreviewHandler } from '../services/vinculos-jp-http.js';
 
 const router = Router();
@@ -20,7 +22,16 @@ async function selectedCompany(req, res) {
 
 router.get('/', async (req, res) => {
   const empresaId = await selectedCompany(req, res);
-  if (empresaId) ok(res, { items: sortWorkers(await list('trabalhador', empresaId)) });
+  if (empresaId) ok(res, { items: sortWorkers(await listForDisplay('trabalhador', empresaId, recentListIds(req))) });
+});
+
+router.get('/relatorio-biometrico', async (req,res) => {
+  const empresaId=await selectedCompany(req,res); if(!empresaId)return;
+  const company=await get('empresa',empresaId);
+  const workers=sortWorkers(await listForDisplay('trabalhador',empresaId,recentListIds(req)))
+    .filter(worker=>worker.empresaId===empresaId).map(workerEnrollmentSummary);
+  res.set('Cache-Control','private, no-store');
+  ok(res,{empresa:companyForReport(company),trabalhadores:workers,emitidoEm:new Date().toISOString()});
 });
 
 router.post('/', async (req, res) => {
@@ -74,6 +85,12 @@ async function selectedWorker(req) {
   assertRecordAccess(req, worker); return worker;
 }
 router.get('/:id/biometrias', async (req,res) => { const worker=await selectedWorker(req); ok(res,{items:await biometrics.gallery(worker)}); });
+router.get('/:id/cadastro-biometrico', async (req,res) => {
+  const worker=await selectedWorker(req),company=await get('empresa',worker.empresaId);
+  if(!company)throw httpError(404,'Empresa não encontrada.');
+  res.set('Cache-Control','private, no-store');
+  ok(res,{empresa:companyForReport(company),trabalhador:workerForReport(worker),digitais:await biometrics.records(worker),emitidoEm:new Date().toISOString()});
+});
 router.patch('/:id', async (req,res) => {
   const worker=await selectedWorker(req);
   ok(res, await importer.editWorker({body:objectBody(req),worker,actor:req.auth.sub}));
@@ -86,4 +103,8 @@ router.post('/:id/biometria', async (req,res) => {
   const worker=await selectedWorker(req);
   ok(res,await biometrics.complete({body:objectBody(req),worker,actor:req.auth.sub,kind:'enroll'}));
 });
+router.get('/:id/facial',async(req,res)=>ok(res,await facial.info(await selectedWorker(req))));
+router.post('/:id/facial/desafio',async(req,res)=>ok(res,await facial.begin({worker:await selectedWorker(req),actor:req.auth.sub,kind:'enroll',body:objectBody(req)})));
+router.post('/:id/facial/concluir',async(req,res)=>ok(res,await facial.complete({worker:await selectedWorker(req),actor:req.auth.sub,kind:'enroll',body:objectBody(req)})));
+router.post('/:id/facial/cancelar',async(req,res)=>ok(res,await facial.cancel({worker:await selectedWorker(req),actor:req.auth.sub,kind:'enroll',body:objectBody(req)})));
 export default router;

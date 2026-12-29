@@ -16,8 +16,31 @@ async function request(method,path,body,company,auth=claims){const r=await handl
 function attestation(challenge,changes={}){const proof=JSON.stringify({v:1,kind:challenge.kind,challengeId:challenge.challengeId,workerId:challenge.workerId,fichaId:challenge.fichaId,fingerCode:challenge.fingerCode,documentHash:challenge.documentHash,templateHash:hash(template),...(challenge.kind==='enroll'?{enrolled:true,imageHash:hash(Buffer.from(PNG.split(',')[1],'base64'))}:{matched:true,imageHash:hash(Buffer.from(PNG.split(',')[1],'base64'))}),...changes});return {challengeId:challenge.challengeId,template,publicKey,fingerImageDataUrl:PNG,proof,proofSignature:sign('sha256',Buffer.from(proof),pair.privateKey).toString('base64')};}
 async function fixture(){const company=await store.create('empresa',{nome:'EMPRESA SINTÉTICA'});const worker=await store.create('trabalhador',{empresaId:company.id,nomeCompleto:'TRABALHADOR SINTÉTICO',cpf:'00000000000',matriculaESocial:'00A',funcao:'TESTE',localidade:'TESTE',status:'Ativo'});const ficha=await store.create('ficha',{empresaId:company.id,trabalhadorId:worker.id,status:'pendente',itens:[{quantidade:1,epiNome:'CAPACETE'}]});return {company,worker,ficha};}
 async function enroll(f){const r=await request('POST',`/api/trabalhadores/${f.worker.id}/biometria/desafio`,{fingerCode:'R_INDEX'},f.company.id);assert.equal(r.status,200);const body=attestation(r.body.challenge);const saved=await request('POST',`/api/trabalhadores/${f.worker.id}/biometria`,body,f.company.id);assert.equal(saved.status,200);return body;}
-async function verification(f){const r=await request('POST',`/api/fichas/${f.ficha.id}/biometria/desafio`,{fingerCode:'R_INDEX'},f.company.id);assert.equal(r.status,200);return attestation(r.body.challenge);}
+async function verification(f){const r=await request('POST',`/api/fichas/${f.ficha.id}/biometria/desafio`,{fingerCode:'R_INDEX',...(f.ficha.modeloFicha?.termoAssinatura?{aceiteTermo:true,termoAssinaturaId:f.ficha.modeloFicha.termoAssinaturaId}:{})},f.company.id);assert.equal(r.status,200);return attestation(r.body.challenge);}
 const finish=(f,body,auth=claims,company=f.company.id)=>request('POST',`/api/fichas/${f.ficha.id}/assinar`,body,company,auth);
+
+test('login EMPRESA usa digital no agente cadastrado com isolamento e sem senha Master recente',async()=>{
+ const f=await fixture(),other=await fixture();await enroll(f);
+ const client={...claims,sub:'company-login','cognito:groups':['EMPRESA'],'custom:empresa_id':f.company.id};
+ delete client.auth_time;
+ const second=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),secondKey=second.publicKey.export({type:'spki',format:'der'}).toString('base64');
+ const path=`/api/fichas/${f.ficha.id}/biometria/desafio`,input={fingerCode:'R_INDEX',devicePublicKey:secondKey};
+ assert.equal((await request('POST',path,input,f.company.id,null)).status,401);
+ assert.equal((await request('POST',path,input,f.company.id,{...client,exp:'1'})).status,401);
+ assert.equal((await request('POST',path,input,f.company.id,{...client,'custom:empresa_id':other.company.id})).status,403);
+ assert.equal((await request('POST',path,input,other.company.id,client)).status,403);
+ const denied=await request('POST',path,input,f.company.id,client);
+ assert.equal(denied.status,409);assert.equal(denied.body.code,'BIOMETRIA_AGENTE_DIVERGENTE');
+ const start=await request('POST',path,{...input,devicePublicKey:publicKey},f.company.id,client);
+ assert.equal(start.status,200);assert.equal(start.body.challenge.publicKey,publicKey);
+ const body=attestation(start.body.challenge);
+ const forged={...body,publicKey:secondKey,proofSignature:sign('sha256',Buffer.from(body.proof),second.privateKey).toString('base64')};
+ assert.equal((await finish(f,forged,client)).body.code,'BIOMETRIA_PROVA_INVALIDA');
+ const signed=await finish(f,body,client);assert.equal(signed.status,200);assert.equal(signed.body.item.assinaturaBiometrica.verificada,true);assert.equal(signed.body.item.assinaturaBiometrica.publicKey,publicKey);
+ const enrolledWorker=await store.get('trabalhador',f.worker.id),enrollment=await store.get('biometria',enrolledWorker.biometrias.R_INDEX.id);assert.equal(enrollment.publicKey,publicKey);assert.equal(enrollment.template,template);
+ assert.equal((await store.list('biometria_dispositivo',f.company.id)).length,0);
+ assert.equal((await request('POST','/api/biometria/dispositivos/desafio',{name:'no-longer-used'},f.company.id,client)).status,404);
+});
 
 test('imagem sem comparação, booleanos forjados e dedo não cadastrado não assinam',async()=>{const f=await fixture();assert.equal((await finish(f,{fingerImageDataUrl:PNG,verificada:true,matched:true})).status,403);assert.equal((await request('POST',`/api/fichas/${f.ficha.id}/biometria/desafio`,{fingerCode:'R_INDEX'},f.company.id)).status,409);assert.equal((await store.get('ficha',f.ficha.id)).status,'pendente');});
 test('cadastro separado da listagem; template não aparece no cadastro de trabalhadores',async()=>{const f=await fixture();const body=await enroll(f);assert.equal((await request('POST',`/api/trabalhadores/${f.worker.id}/biometria`,body,f.company.id)).body.replayed,true);const list=await request('GET','/api/trabalhadores',null,f.company.id);assert.equal(list.body.items[0].biometrias.R_INDEX.id.length,64);assert.equal(JSON.stringify(list.body).includes(template),false);});
@@ -59,4 +82,47 @@ test('devolução de ativo ou inativo permite assinatura conferida e preserva a 
     const current={...f,ficha:created.body.item};const signed=await finish(current,await verification(current));assert.equal(signed.status,200);assert.equal(signed.body.item.assinaturaBiometrica.verificada,true);
   }
   assert.deepEqual(await store.get('ficha',f.ficha.id),previous);
+});
+
+test('ficha nova exige aceite do termo antes da digital e preserva aceite na assinatura',async()=>{
+ const f=await fixture();await enroll(f);const {modeloFichaParaItens}=await import('../src/services/ficha-modelo.js');f.ficha=await store.update('ficha',f.ficha.id,{modeloFicha:modeloFichaParaItens()});
+ const path=`/api/fichas/${f.ficha.id}/biometria/desafio`;
+ for(const body of [{fingerCode:'R_INDEX'},{fingerCode:'R_INDEX',aceiteTermo:true,termoAssinaturaId:'antigo'}])assert.equal((await request('POST',path,body,f.company.id)).body.code,'ASSINATURA_ACEITE_OBRIGATORIO');
+ const r=await finish(f,await verification(f));assert.equal(r.status,200);assert.equal(r.body.item.assinaturaBiometrica.aceiteTermo.metodo,'DIGITAL');assert.equal(r.body.item.assinaturaBiometrica.aceiteTermo.texto,f.ficha.modeloFicha.termoAssinatura);
+});
+test('facial exige autenticação, empresa da ficha e liberação explícita; pontuação do cliente não assina',async()=>{
+ const f=await fixture(),g=await fixture();const path=`/api/fichas/${f.ficha.id}/facial/desafio`;
+ assert.equal((await request('POST',path,{},f.company.id,null)).status,401);
+ assert.equal((await request('POST',path,{},g.company.id)).status,403);
+ assert.equal((await request('POST',path,{matched:true,similarity:100},f.company.id)).body.code,'FACIAL_INDISPONIVEL');
+ assert.equal((await request('POST',`/api/fichas/${f.ficha.id}/facial/concluir`,{matched:true,similarity:100},f.company.id)).status,400);
+ assert.equal((await store.get('ficha',f.ficha.id)).status,'pendente');
+});
+
+test('painel facial só permite Master; ativação pede sessão recente e não contorna configuração inicial',async()=>{
+ const f=await fixture(),client={...claims,'cognito:groups':['EMPRESA'],'custom:empresa_id':f.company.id},path='/api/sistema/facial';
+ assert.equal((await request('GET',path,null,f.company.id,null)).status,401);assert.equal((await request('GET',path,null,f.company.id,client)).status,403);
+ const status=await request('GET',path,null,f.company.id);assert.equal(status.status,200);assert.equal(status.body.infrastructureReady,false);
+ const body={enabled:true,version:0,requestId:randomUUID(),remainingLimit:50,dailyLimit:20,endAt:'2026-11-06T11:32:46Z',acknowledgeCosts:true,acknowledgeGovernance:true};
+ assert.equal((await request('PUT',path,body,f.company.id)).body.code,'FACIAL_MASTER_RECENTE');
+ assert.equal((await request('PUT',path,body,f.company.id,{...claims,auth_time:String(Math.floor(Date.now()/1000))})).body.code,'FACIAL_SETUP_PENDENTE');
+ assert.equal((await request('PUT',path,{enabled:false,version:0,requestId:randomUUID()},f.company.id)).status,200);
+});
+
+test('rota de vales não é tratada como ID de ficha e o detalhe continua privado', async () => {
+  const f = await fixture(), other = await fixture();
+  const client = { ...claims, 'cognito:groups':['EMPRESA'], 'custom:empresa_id': f.company.id };
+  const vale = await store.create('ocorrencia_epi', { empresaId:f.company.id, fichaId:f.ficha.id });
+  await store.create('ocorrencia_epi', { empresaId:other.company.id, fichaId:other.ficha.id });
+  for (const role of [client, claims]) {
+    const list = await request('GET','/api/fichas/ocorrencias',undefined,f.company.id,role);
+    assert.equal(list.status,200);
+    assert.deepEqual(list.body.items.map(item=>item.id),[vale.id]);
+    const detail = await request('GET','/api/fichas/'+f.ficha.id,undefined,f.company.id,role);
+    assert.equal(detail.status,200);
+    assert.equal(detail.body.item.id,f.ficha.id);
+    assert.equal((await request('GET','/api/fichas/'+other.ficha.id,undefined,f.company.id,role)).status,403);
+  }
+  assert.equal((await request('GET','/api/fichas/ocorrencias',undefined,other.company.id,client)).status,403);
+  assert.equal((await request('GET','/api/fichas/ocorrencias',undefined,f.company.id,null)).status,401);
 });

@@ -111,3 +111,42 @@ test('sem funções isoladas o serviço local anterior permanece disponível', a
   assert.equal((await request('POST','/assinaturas/:id',{ body: { cms: 'synthetic' } })).completed, true);
   assert.equal(calls.length,0);
 });
+
+test('cofre, layout e destino V10 usam as funções isoladas e preservam as restrições de perfil', async () => {
+  const { calls, request } = fixture({
+    start:{ id:'setup' }, destination:{ saved:true },
+    layout:{ completed:true, documentId:'doc-1', private:'hidden' }
+  });
+  const start = { path:'/cofre/preparar', body:{chain:['synthetic']} };
+  const destination = { path:'/v10/destino', body:{destinationId:'dest-1',version:2} };
+  for (const fields of [start, destination]) {
+    await assert.rejects(request('POST',fields.path,fields), {status:403});
+    await assert.rejects(request('POST',fields.path,{...fields,auth:master,body:{pfx:'forbidden'}}), {status:400});
+  }
+  assert.equal(calls.length,0);
+  const config = await request('POST',start.path,{...start,auth:master});
+  assert.deepEqual(config.configuration,{id:'setup'});
+  assert.equal((await request('POST',destination.path,{...destination,auth:master})).saved,true);
+  const layout = await request('POST','/documentos/:id/atualizar-layout');
+  assert.equal(layout.documentId,'doc-1');
+  assert.equal(Object.hasOwn(layout,'private'),false);
+  assert.deepEqual(calls,[
+    {target:'admin-test',action:'start',company,token,body:start.body},
+    {target:'admin-test',action:'destination',company,token,body:destination.body},
+    {target:'signer-test',action:'layout',company,token,id:'id-1'}
+  ]);
+});
+
+test('Lambda não ativa o fluxo legado se faltarem as duas funções do cofre', async () => {
+  const before = process.env.AWS_LAMBDA_FUNCTION_NAME;
+  try {
+    process.env.AWS_LAMBDA_FUNCTION_NAME = 'synthetic-api';
+    const { calls, request } = fixture({}, { signer:'', admin:'' });
+    await assert.rejects(request('GET','/certificado'), {status:503});
+    await assert.rejects(request('POST','/assinaturas/:id'), {status:410});
+    assert.equal(calls.length,0);
+  } finally {
+    if (before === undefined) delete process.env.AWS_LAMBDA_FUNCTION_NAME;
+    else process.env.AWS_LAMBDA_FUNCTION_NAME = before;
+  }
+});

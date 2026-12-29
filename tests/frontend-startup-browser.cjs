@@ -17,7 +17,7 @@ let browser,origin;
 const pass=name=>{report.checks.push({name,passed:true});console.log('PASSOU: '+name);};
 const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
 async function scenario(options={}){
-  const state={permission:'granted',bio:'ready',version:'12.8.2',health:'ready',ca:'ready',...options,requests:[],starts:0,errors:[]};
+  const state={permission:'granted',bio:'ready',version:'12.10.1',health:'ready',ca:'ready',...options,requests:[],starts:0,errors:[]};
   const context=await browser.newContext({viewport:{width:1366,height:1000},locale:'pt-BR',timezoneId:'America/Cuiaba',userAgent:'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/151.0.0.0 Safari/537.36'});
   await context.exposeBinding('__protocolStart',()=>{state.starts++;if(state.bio==='recover')setTimeout(()=>state.bio='ready',state.startDelay||0);});
   await context.addInitScript(permission=>{
@@ -29,9 +29,9 @@ async function scenario(options={}){
   await context.route(url=>url.origin!==origin,async route=>{
     const request=route.request(),url=new URL(request.url());
     const json=(body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)}).catch(()=>{});
-    if(url.pathname==='/api/jpged/certificado')return json({ok:true,certificate:null});
+    if(url.pathname==='/api/jpged/certificado')return json({ok:true,certificate:state.certificate||null});
     state.requests.push({path:url.pathname,host:url.hostname,port:url.port,method:request.method(),headers:request.headers()});
-    if(url.pathname==='/api/seguranca/status')return json({ok:true,verified:true,enrolled:true});
+    if(url.pathname==='/api/seguranca/status')return json({ok:true,required:true,enrolled:true,verified:true});
     if(url.pathname==='/auth/resolver')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,username:request.postDataJSON().login})});
     if(url.hostname.startsWith('cognito-idp.')){
       const input=request.postDataJSON();state.username=input.AuthParameters?.USERNAME||input.ChallengeResponses?.USERNAME;
@@ -42,13 +42,14 @@ async function scenario(options={}){
     if(url.hostname==='127.0.0.1'){
       assert.equal(url.pathname,'/status','automatic routine must not capture');assert.equal(request.method(),'GET');
       assert.equal(request.headers().authorization,undefined);assert.equal(request.headers()['x-empresa-id'],undefined);
-      if(state.holdBio){state.holdBio=false;await new Promise(resolve=>state.releaseBio=resolve);return json({ok:true,service:'JP Biometria',version:'12.8.2',reader:true,sdk:true,deviceCount:1,capabilities:{capture:true,captureMethod:'POST',capturePath:'/api/capture',verify:true,templates:true}});}
+      if(state.holdBio){state.holdBio=false;await new Promise(resolve=>state.releaseBio=resolve);return json({ok:true,service:'JP Biometria',version:'12.10.1',reader:true,sdk:true,deviceCount:1,capabilities:{capture:true,captureMethod:'POST',capturePath:'/api/capture',verify:true,templates:true}});}
       if(url.port!=='8789'||['offline','recover'].includes(state.bio))return route.abort();
       const sdk=state.bio!=='sdk';
       return json({ok:sdk,service:'JP Biometria',version:state.version,reader:sdk,sdk,deviceCount:sdk?1:0,errorCode:sdk?'':'SDK_NOT_FOUND',capabilities:{capture:sdk,captureMethod:'POST',capturePath:'/api/capture',verify:true,templates:true}});
     }
     assert.ok(url.hostname.endsWith('.execute-api.sa-east-1.amazonaws.com'));
     assert.equal(request.method(),'GET','login verification does not mutate records');
+    if(url.pathname==='/api/sistema/facial')return json({ok:true,active:false,config:{enabled:false},infrastructureReady:false,privacy:{ready:false}});
     if(url.pathname==='/health'){
       if(state.holdHealth){state.holdHealth=false;await new Promise(resolve=>state.releaseHealth=resolve);return json({ok:true,durable:true,storageReady:true});}
       return json({ok:state.health==='ready',durable:true,storageReady:state.health==='ready'},state.health==='ready'?200:503);
@@ -74,6 +75,14 @@ async function scenario(options={}){
 async function main(){
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));origin=`http://127.0.0.1:${server.address().port}`;
   browser=await chromium.launch({...(process.env.JP_TEST_CHROMIUM?{executablePath:process.env.JP_TEST_CHROMIUM}:{}),headless:true,args:['--no-sandbox']});report.browser=browser.version();
+  {
+    const certificate={mode:'vault',vaultState:'Enabled',subject:'SYNTHETIC COMPANY',validTo:'2099-01-01T00:00:00Z'};
+    const a=await scenario({version:'12.10.1',certificate}),b=await scenario({version:'12.10.1',certificate});
+    await Promise.all([a.login('CLIENTE-TESTE'),b.login('CLIENTE-TESTE')]);await Promise.all([a.done(),b.done()]);
+    for(const s of [a,b]){await s.page.waitForFunction(()=>document.querySelector('#healthCertificate span')?.textContent==='Configurado');assert.equal(await s.page.locator('#healthCertificate span').textContent(),'Configurado');assert.equal(await s.page.locator('#startupBioBadge').getAttribute('data-state'),'success');assert.ok(s.state.requests.some(r=>r.host==='127.0.0.1'&&r.path==='/status'));}
+    await a.page.locator('#logoutButton').click();await b.page.reload();await b.done();await b.page.waitForFunction(()=>document.querySelector('#healthCertificate span')?.textContent==='Configurado');assert.equal(await b.page.locator('#appShell').isVisible(),true);assert.equal(await b.page.locator('#healthCertificate span').textContent(),'Configurado');assert.equal(await a.page.locator('#loginButton').isVisible(),true);
+    pass('duas máquinas simuladas com o mesmo login: sessões e agentes locais independentes, cofre compartilhado da empresa; sair em uma não encerra a outra');await a.close();await b.close();
+  }
   for(const user of ['MASTER-TESTE','CLIENTE-TESTE']){
     const s=await scenario();assert.equal(s.state.requests.length,0);await s.login(user);await s.done();
     for(const id of ['startupApiBadge','startupCaBadge','startupBioBadge'])assert.equal(await s.page.locator('#'+id).getAttribute('data-state'),'success');
@@ -111,16 +120,55 @@ async function main(){
     const s=await scenario({holdHealth:true});await s.login();await s.done();assert.equal(await s.page.locator('#startupApiBadge').getAttribute('data-state'),'error');assert.equal(await s.page.locator('#startupBioBadge').getAttribute('data-state'),'success');pass('serviço sem resposta termina em 12 segundos; CA e biometria concluem independentemente');await s.close();
   }
   {
+    const s=await scenario({version:'12.10.0-bio1'});await s.login('CLIENTE-TESTE');await s.done();
+    assert.equal(await s.page.locator('#healthBio span').innerText(),'Atualizar');
+    assert.equal(await s.page.evaluate(()=>sessionStorage.getItem('jp-biometria-install-until')),null);
+    await s.page.locator('#healthBio').click();
+    const repair=s.page.locator('#downloadAtualizadorLink');
+    assert.equal(await repair.count(),1);
+    assert.match(await s.page.locator('#startupBioText').innerText(),/Ativar\.cmd/);
+    if(await repair.count()){
+      assert.ok((await repair.getAttribute('href')).endsWith('/JP-Biometria-Atualizador-1.0.0.zip'));
+      await repair.evaluate(el=>el.addEventListener('click',event=>event.preventDefault(),{once:true}));
+      await s.page.locator('#startupBioText button').click();
+    }else{
+      await s.page.locator('#bioRepairLink').evaluate(node=>{node.addEventListener('click',e=>e.preventDefault(),{once:true});node.click()});
+    }
+    assert.ok(await s.page.evaluate(()=>sessionStorage.getItem('jp-biometria-install-until')));
+    s.state.version='12.11.0';
+    await s.page.evaluate(()=>resumeInstallationWatch());
+    assert.equal(await s.page.evaluate(()=>sessionStorage.getItem('jp-biometria-install-until')),null);
+    assert.equal(await s.page.locator('#healthBio span').textContent(),'OK');
+    assert.equal(await s.page.locator('#startupBioText button').count(),0);
+    assert.equal(s.state.starts,0);
+    pass('versão antiga orienta a ativação sem iniciar download sozinha e aceita versão superior ao retornar');await s.close();
+  }
+  {
     const s=await scenario({version:'12.9.3'});await s.login();await s.done();
     await s.page.evaluate(()=>goScreen('biometria'));
-    assert.match(await s.page.locator('#bioRepairLink').getAttribute('href'),/JP-Biometria-Completo-12\.10\.0\.exe$/);
-    assert.equal(await s.page.locator('#bioRepairLink').innerText(),'Baixar instalador completo');
-    // Preserve the real click listener but avoid downloading the 55 MB installer in a UI test.
+    assert.match(await s.page.locator('#bioRepairLink').getAttribute('href'),/updates\/12\.10\.1-unico1\/JP-Biometria-Instalador-Unico\.exe$/);
+    assert.equal(await s.page.locator('#bioRepairLink').innerText(),'Instalar ou reparar JP Biometria');
+    // Preserve the real click listener but avoid downloading the repair installer in a UI test.
     await s.page.locator('#bioRepairLink').evaluate(node=>node.addEventListener('click',event=>event.preventDefault(),{once:true}));
     await s.page.locator('#bioRepairLink').click();
     await s.page.evaluate(()=>resumeInstallationWatch());
     assert.ok(await s.page.evaluate(()=>sessionStorage.getItem('jp-biometria-install-until')),'old working agent must not stop monitoring');
     s.state.version='12.10.0';
+    await s.page.evaluate(()=>resumeInstallationWatch());
+    assert.ok(await s.page.evaluate(()=>sessionStorage.getItem('jp-biometria-install-until')),'old complete package must not be mistaken for the repair');
+    for(const version of ['12.10.0-bio1','12.10.0-bio2','12.10.1-rc.1']){
+      s.state.version=version;
+      await s.page.evaluate(()=>resumeInstallationWatch());
+      assert.ok(await s.page.evaluate(()=>sessionStorage.getItem('jp-biometria-install-until')));
+      assert.equal(await s.page.locator('#startupBioBadge').getAttribute('data-state'),'warning');
+      assert.equal(await s.page.locator('#healthBio span').textContent(),'Atualizar');
+      assert.ok((await s.page.locator('#bioStatusText').textContent()).includes(version));
+    }
+    s.state.version='12.10.1';s.state.bio='sdk';
+    await s.page.evaluate(()=>resumeInstallationWatch());
+    assert.ok(await s.page.evaluate(()=>sessionStorage.getItem('jp-biometria-install-until')));
+    assert.equal(await s.page.locator('#startupBioBadge').getAttribute('data-state'),'warning');
+    s.state.bio='ready';
     await s.page.evaluate(()=>window.dispatchEvent(new Event('focus')));
     await s.page.waitForFunction(()=>!sessionStorage.getItem('jp-biometria-install-until'));
     assert.equal(await s.page.locator('#startupBioBadge').getAttribute('data-state'),'success');

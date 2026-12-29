@@ -23,12 +23,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import restore_catalog
 
 from fetch_ca_snapshot import read_source, verify_installed
 from biometria_release import verify_release, ReleaseError, EXECUTABLE, MANIFEST
 from complete_release import verify as verify_complete, FILENAME as COMPLETE_EXECUTABLE, MANIFEST as COMPLETE_MANIFEST
 
-VERSION = "12.10.0"
+VERSION = "12.12.7"
 REPOSITORY = "josepazmattos/jp-entregaepi-v12"
 ACCOUNT = "003020057405"
 REGION = "sa-east-1"
@@ -307,7 +308,26 @@ def prepare_frontend(root: Path, stage: Path, commit: str, run_id: str) -> list[
     source = root / "frontend/EntregaEPI"
     stage.mkdir(parents=True, exist_ok=True)
     files = []
-    for path in sorted((source / "assets").rglob("*")):
+    public_paths = list((source / "assets").rglob("*"))
+    if (source / "downloads.html").is_file():
+        public_paths += [source / n for n in (
+            "downloads.html", "updates/downloads-20261023-2/downloads-center.css",
+            "updates/jp-biometria/downloads-center-1.0.0.js")]
+        for n, expected in {
+            "JP-Biometria-Atualizador-1.0.0.zip": "aa9143d4e9e3b4ca2f4047604df4e56f595fdf32dab10d27d19275196134ae04",
+            "stable-v1.json": "5deb106fb86ebdbf3167d5668397abc619c2857a970f03e7d5692a9a44fc400e",
+        }.items():
+            item = source / "updates/jp-biometria" / n
+            if not item.is_file() or sha256(item) != expected:
+                raise DeployError(f"Download não confere com a distribuição aprovada: {n}")
+            public_paths.append(item)
+        for name in ("ocorrencias.js","facial-widget.js","facial-widget.css","certificate-worker.js",
+                     "epi-tools.js","epi-catalog.js","auto-update.js","unidades.js","security.js"):
+            if not (source/"assets"/name).is_file():
+                raise DeployError(f"Componente obrigatório ausente: {name}")
+        if not all(p.exists() for p in public_paths):
+            raise DeployError("Central de downloads incompleta.")
+    for path in sorted(public_paths):
         if path.is_symlink():
             raise DeployError("Links simbólicos não são permitidos nos arquivos de publicação.")
         if not path.is_file():
@@ -630,6 +650,8 @@ class Deployment:
                 private_status, _ = self.http(API_URL + "/api/empresas")
                 correct = (status == 200 and health.get("ok") is True and health.get("version") == VERSION
                            and health.get("buildSha") == self.commit and health.get("mode") == "dynamodb"
+                           and (not (self.root / "data/epi-report-source.json").is_file()
+                                or health.get("catalogoDisponivel") is True)
                            and health.get("durable") is True and health.get("storageReady") is True
                            and health.get("caepi", {}).get("live") is False
                            and health.get("caepi", {}).get("sourceKind") == "official-snapshot"
@@ -769,8 +791,12 @@ class Deployment:
         try:
             self.preflight()
             self.files = prepare_frontend(self.root, self.private / "frontend-new", self.commit, self.run_id)
-            package_backend(self.root, self.new_zip)
             self.download_lambda_backup()
+            if (self.root / "data/epi-report-source.json").is_file():
+                count = restore_catalog.prepare(self.root, self.old_zip, self.private, self.get_object)
+                self.check(f"epi-report-hashes-verified-{count}")
+                self.log(f"Catálogo recuperado e validado antes da implantação ({count} arquivos).")
+            package_backend(self.root, self.new_zip)
             self.backup_frontend()
             self.protect_api()
             self.update_lambda()

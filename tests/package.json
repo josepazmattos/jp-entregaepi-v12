@@ -1,11 +1,11 @@
 {
   "name": "jp-entregaepi-tests",
-  "version": "12.10.0",
+  "version": "12.12.7",
   "private": true,
   "scripts": {
-    "test": "node --test frontend.test.cjs && node mfa-browser.cjs && node frontend-browser.cjs && node ficha-matricula-browser.cjs && node frontend-startup-browser.cjs && node operations-browser.cjs && node cadastro-automations-browser.cjs && node jpged-browser.cjs",
-    "test:unit": "node --test frontend.test.cjs",
-    "test:browser": "node mfa-browser.cjs && node frontend-browser.cjs && node ficha-matricula-browser.cjs && node frontend-startup-browser.cjs && node operations-browser.cjs && node cadastro-automations-browser.cjs && node jpged-browser.cjs",
+    "test": "npm run test:unit && npm run test:browser",
+    "test:unit": "node --test frontend.test.cjs biometria.test.cjs list-consistency.test.cjs",
+    "test:browser": "node mfa-browser.cjs && node auto-certification-browser.cjs && node frontend-browser.cjs && node ficha-matricula-browser.cjs && node frontend-startup-browser.cjs && node operations-browser.cjs && node cadastro-automations-browser.cjs && node jpged-browser.cjs && node biometric-records-browser.cjs && node epi-tools-browser.cjs && node ocorrencias-browser.cjs && node unidades-browser.cjs && node signature-flow-browser.cjs && node jpged-layout-browser.cjs && node auto-update-browser.cjs",
     "install-browser": "playwright install --with-deps chromium"
   },
   "devDependencies": {

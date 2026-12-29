@@ -131,6 +131,7 @@ async function printAndInspect(context,record,prefix,{expectedPages=1}={}){
   assert.equal(geometry.overflowingCells,0,'texto não ultrapassa as células');
   assert.ok(geometry.font.includes('Times New Roman'));
   assert.ok(geometry.termText.includes('art. 462, § 1º, da CLT'));
+  assert.ok(geometry.termText.includes(record.modeloFicha.termoAssinatura));
   assert.equal(geometry.rows,record.itens.length);
   assert.equal(geometry.name,worker.nomeCompleto);
   await popup.emulateMedia({media:'print'});
@@ -177,7 +178,7 @@ async function main(){
   const origin=`http://127.0.0.1:${server.address().port}`;
   browser=await chromium.launch({...(process.env.JP_TEST_CHROMIUM?{executablePath:process.env.JP_TEST_CHROMIUM}:{}),headless:true,args:['--no-sandbox']});
   results.browser=await browser.version();
-  const context=await browser.newContext({viewport:{width:1366,height:900},locale:'pt-BR',timezoneId:'America/Campo_Grande'});
+  const context=await browser.newContext({userAgent:'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36',viewport:{width:1366,height:900},locale:'pt-BR',timezoneId:'America/Campo_Grande'});
   await context.addInitScript(()=>Object.defineProperty(navigator.permissions,'query',{value:async()=>({state:'prompt'})}));
   context.on('page',newPage=>newPage.on('pageerror',error=>pageErrors.push(error.message)));
   context.on('console',message=>{if(['error','warning'].includes(message.type()))consoleMessages.push({type:message.type(),text:message.text(),location:message.location()})});
@@ -208,7 +209,6 @@ async function main(){
     const request=route.request(),url=new URL(request.url());
     if(url.origin===origin){await route.continue();return;}
     const json=async(status,body)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
-    if(url.pathname==='/api/seguranca/status')return json(200,{ok:true,verified:true,enrolled:true});
     if(url.pathname==='/auth/resolver')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,username:request.postDataJSON().login})});
     if(url.hostname.startsWith('cognito-idp.')&&url.hostname.endsWith('.amazonaws.com')){
       const body=request.postDataJSON();
@@ -217,7 +217,7 @@ async function main(){
     }
     if(url.origin==='http://127.0.0.1:8789'&&url.pathname==='/status'){
       biometricRequests++;
-      await json(200,{ok:true,service:'JP Biometria Local Java',version:'12.10.0',capabilities:{capture:true,captureMethod:'POST',capturePath:'/api/capture',verify:true,templates:true},sdk:true,reader:true,deviceCount:1,deviceName:'NITGEN HFDU06'});return;
+      await json(200,{ok:true,service:'JP Biometria Local Java',version:'12.10.1',capabilities:{capture:true,captureMethod:'POST',capturePath:'/api/capture',verify:true,templates:true},sdk:true,reader:true,deviceCount:1,deviceName:'NITGEN HFDU06'});return;
     }
     if(!url.hostname.endsWith('.execute-api.sa-east-1.amazonaws.com')){
       results.unexpectedExternalRequest=true;
@@ -238,8 +238,25 @@ async function main(){
       await json(200,{ok:true,item:{found:true,name:'EPI SINTÉTICO DE CONSULTA',description:'EPI SINTÉTICO DE CONSULTA',ca:'123456',status:'Válido na base consultada',officialSnapshot:true,verified:false,live:false,requiresOfficialCheck:true,downloadedAt:'2026-10-06T16:00:00Z',sourceUpdatedAt:null,warning:'Base oficial do MTE obtida em 06/10/2026; confirme atualizações no portal.'}});return;
     }
     if(request.headers().authorization!==`Bearer ${idToken}`){await json(401,{ok:false,error:'Não autenticado'});return;}
+    if(url.pathname==='/api/seguranca/status')return json(200,{ok:true,required:true,enrolled:true,verified:true});
+    if(url.pathname.startsWith('/api/epis/cadastrado/'))return json(200,{ok:true,item:null});
+    if(url.pathname==='/api/kits'||url.pathname.endsWith('/unidades'))return json(200,{ok:true,items:[]});
+    if(url.pathname==='/api/sistema/facial')return json(200,{ok:true,active:false,config:{enabled:false},infrastructureReady:false,privacy:{ready:false}});
     if(url.pathname==='/api/jpged/certificado')return json(200,{ok:true,certificate:null});
     const collection=url.pathname.replace(/^\/api\//,'');
+    if(request.method()==='GET'&&collection==='fichas'){
+      const items=database.fichas.map(record=>{
+        if(!record.assinaturaBiometrica?.realFingerImage)return record;
+        const {realFingerImage,...signature}=record.assinaturaBiometrica;
+        return {...record,assinaturaBiometrica:signature,detalhePendente:true};
+      });
+      return json(200,{ok:true,items});
+    }
+    if(request.method()==='GET'&&collection.startsWith('fichas/')){
+      const item=database.fichas.find(record=>record.id===collection.slice(7));
+      assert.equal(item?.empresaId,request.headers()['x-empresa-id']);
+      return json(200,{ok:true,item});
+    }
     if(request.method()==='GET'&&Object.hasOwn(database,collection)){await json(200,{ok:true,items:database[collection]});return;}
     if(request.method()==='POST'&&collection==='fichas'){
       const body=request.postDataJSON();
@@ -260,8 +277,8 @@ async function main(){
   await page.waitForFunction(()=>document.getElementById('metricFichas').textContent==='1');
   for(const id of ['metricEmpresas','metricTrabalhadores','metricEpis','metricFichas'])assert.equal(await page.locator('#'+id).innerText(),'1');
   await page.waitForFunction(()=>!document.getElementById('startupRetryButton').disabled);
-  assert.equal(requests.length,7,'dashboard consulta quatro cadastros, certificado, serviço e CA');
-  assert.equal(requests.filter(r=>r.path==='/api/jpged/certificado').length,1);
+  assert.deepEqual(requests.map(r=>r.path).sort(),['/api/seguranca/status','/api/empresas','/api/epis','/api/fichas','/api/trabalhadores','/api/jpged/certificado','/health','/api/caepi/365'].sort());
+  assert.equal(requests[0].path,'/api/seguranca/status');
   assert.ok(requests.every(request=>request.authorizationPresent));
   assert.ok(requests.filter(request=>['/api/trabalhadores','/api/fichas'].includes(request.path)).every(request=>request.empresaId===company.id));
   assert.equal(await page.locator('#appMessage').isVisible(),false);
@@ -321,11 +338,12 @@ async function main(){
   passed('captura sintética tem aviso de assinatura pendente e não é validada por clique');
   const longText=await printAndInspect(context,longRecord,'ficha-longa',{expectedPages:null});
   assert.ok(longText.includes('ITEM 060'));
+  assert.deepEqual(requests.filter(r=>r.path.startsWith('/api/fichas/')).map(r=>r.path),['/api/fichas/'+capture.id]);
   passed('ficha com 60 EPIs preserva todos os itens e pagina em A4');
 
   await page.locator('.nav [data-screen="config"]').click();
   await assertDiagnosticsClosed('config');
-  assert.ok((await page.locator('#configVersion').innerText()).includes('12.10.0'));
+  assert.ok((await page.locator('#configVersion').innerText()).includes('12.12.7'));
   assert.ok((await page.locator('#configCompany').innerText()).includes(company.nome));
   await inspectLayout('desktop-config');
   await page.locator('#healthTestButton').click();

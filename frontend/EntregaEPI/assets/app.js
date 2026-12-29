@@ -1,5 +1,6 @@
-(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={version:"12.10.0",masterMfaRequired:true,appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
+(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={masterMfaRequired:true,version:"12.12.7",appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
 const $=id=>document.getElementById(id), tokenKey="jp-v12-auth", rememberedUserKey="jp-v12-remembered-user", activeCompanyKey="jp-v12-active-company";
+const appAssetBase=document.currentScript?.src?new URL('.',document.currentScript.src).href:(window.JP_CONFIG.appBasePath||'/EntregaEPI/').replace(/\/?$/, '/')+'assets/';
 let sessionGeneration=0,companyGeneration=0,authAttempt=0,importAttempt=0,logoCreateGeneration=0,logoEditGeneration=0;let lastSessionUsername="";let cache={empresas:[],trabalhadores:[],epis:[],fichas:[]};let activeEmpresaId=sessionStorage.getItem(activeCompanyKey)||"";
 let firstAccessChallenge=null,empresaLogoDraft="",empresaLogoEdit=null,empresaRequestId="",importPreview=null,companyLoginAutomatic=true;
 let logoCreateLoading=false,companySaving=false;
@@ -11,11 +12,12 @@ let workerListPage=1;
 const workerPageSize=15;
 let biometricClient=null,biometricGeneration=0,biometricBusy=false,biometricCapture=null,biometricAbort=null,biometricStartAt=0;
 let startupCheckSession=-1,startupChecksPromise=null;
+const minimumBiometricVersion='12.10.1';
 const installationWatchKey='jp-biometria-install-until';
 let installationWatchTimer=null,installationWatchRunning=false,installationWatchEpoch=0;
 const diagnosticRequests=new Set();
 const startupMirrors={apiStatusBadge:'startupApiBadge',caStatusBadge:'startupCaBadge',bioStatusBadge:'startupBioBadge',apiStatusText:'startupApiText',caStatusText:'startupCaText',bioStatusText:'startupBioText'};
-const screenLabels={dashboard:"Dashboard",empresas:"Empresas","empresas-cadastradas":"Empresas Cadastradas",trabalhadores:"Trabalhadores",epis:"EPIs e CA",entrega:"Entrega de EPI",fichas:"Fichas de EPI",jpged:"JPGED",biometria:"Biometria",config:"Configurações"};
+const screenLabels={dashboard:"Dashboard",empresas:"Empresas","empresas-cadastradas":"Empresas Cadastradas",trabalhadores:"Trabalhadores",epis:"EPIs e CA",entrega:"Entrega de EPI",rapida:"Entrega rápida",relatorios:"Relatórios e auditoria",fichas:"Fichas de EPI",jpged:"JPGED",certificado:"Certificado Digital",biometria:"Biometria",config:"Configurações"};
 const navigationMedia=typeof window.matchMedia==="function"?window.matchMedia("(max-width: 1024px)"):null;
 function setText(id,value){const node=$(id);if(node)node.textContent=value;const mirror=$(startupMirrors[id]);if(mirror)mirror.textContent=value;}
 function setStatusBadge(id,label,state){const node=$(id);if(node){node.textContent=label;node.dataset.state=state;}const mirror=$(startupMirrors[id]);if(mirror){mirror.textContent=label;mirror.dataset.state=state;renderStartupProgress();}}
@@ -23,7 +25,8 @@ function renderStartupProgress(){
   for(const [badge,id] of [['apiStatusBadge','healthSystem'],['caStatusBadge','healthCA'],['bioStatusBadge','healthBio']]){
     const chip=$(id),source=$(badge);if(!chip||!source)continue;
     const state=source.dataset.state||'idle';chip.dataset.state=state;
-    chip.querySelector('span').textContent=state==='success'?'OK':state==='error'?'Indisponível':state==='warning'?'Atenção':state==='loading'?'Verificando':'Não verificado';
+    const updateBio=badge==='bioStatusBadge'&&source.textContent==='Atualizar JP Biometria';
+    chip.querySelector('span').textContent=updateBio?'Atualizar':badge==='bioStatusBadge'&&source.textContent==='Captura no Windows'?'No Windows':state==='success'?'OK':state==='error'?'Indisponível':state==='warning'?'Atenção':state==='loading'?'Verificando':'Não verificado';
     chip.title=source.textContent+' — Abrir configurações';
   }
   const states=['apiStatusBadge','caStatusBadge','bioStatusBadge'].map(id=>$(id)?.dataset.state);
@@ -136,20 +139,42 @@ function resetDiagnostics(){
   setText("apiOutput","Nenhuma verificação realizada nesta sessão.");setText("bioOutput","Nenhuma verificação realizada nesta sessão.");
   ["healthTestButton","caTestButton","bioTestButton"].forEach(id=>{if($(id))$(id).disabled=false;});
 }
+// Desktop space preference affects presentation only; mobile remains a drawer.
+const sidebarPreferenceKey="jp-epi-sidebar-collapsed";
+let desktopSidebarCollapsed=false;
+try{desktopSidebarCollapsed=localStorage.getItem(sidebarPreferenceKey)==="1";}catch{}
 function setSidebarOpen(open,returnFocus=false){
-  const mobile=navigationMedia?.matches===true,expanded=mobile&&open;
-  $("appShell").classList.toggle("sidebar-open",expanded);
-  document.body.classList.toggle("menu-open",expanded);
+  const mobile=navigationMedia?.matches===true,drawerOpen=mobile&&Boolean(open);
+  const expanded=mobile?drawerOpen:!desktopSidebarCollapsed;
+  $("appShell").classList.toggle("sidebar-open",drawerOpen);
+  $("appShell").classList.toggle("sidebar-collapsed",!mobile&&desktopSidebarCollapsed);
+  document.body.classList.toggle("menu-open",drawerOpen);
   const sidebar=$("primarySidebar"),main=$("mainContent"),toggle=$("menuToggle");
-  if(sidebar)sidebar.inert=mobile&&!expanded;
-  if(main)main.inert=expanded;
-  if(toggle){toggle.setAttribute("aria-expanded",String(expanded));toggle.setAttribute("aria-label",expanded?"Fechar menu":"Abrir menu");}
-  if(expanded)$("sidebarClose")?.focus();
-  else if(returnFocus&&mobile)toggle?.focus();
+  if(sidebar)sidebar.inert=!expanded;
+  if(main)main.inert=drawerOpen;
+  const label=mobile?(expanded?"Fechar menu":"Abrir menu"):(expanded?"Ocultar menu":"Mostrar menu");
+  if(toggle){toggle.setAttribute("aria-expanded",String(expanded));toggle.setAttribute("aria-label",label);toggle.setAttribute("title",label);}
+  setText("menuToggleLabel",label);
+  if(drawerOpen){
+    // Wait for the drawer to become visible before moving keyboard focus.
+    const focusMenu=()=>{if($("appShell").classList.contains("sidebar-open"))$("sidebarClose")?.focus();};
+    const afterVisible=()=>{
+      const animations=typeof sidebar?.getAnimations==="function"?sidebar.getAnimations():[];
+      if(animations.length)Promise.all(animations.map(animation=>animation.finished.catch(()=>{}))).then(focusMenu);
+      else focusMenu();
+    };
+    if(typeof window.requestAnimationFrame==="function")window.requestAnimationFrame(afterVisible);else afterVisible();
+  }else if(returnFocus)toggle?.focus();
+}
+function toggleSidebar(){
+  if(navigationMedia?.matches===true){setSidebarOpen(!$("appShell").classList.contains("sidebar-open"),true);return;}
+  desktopSidebarCollapsed=!desktopSidebarCollapsed;
+  try{localStorage.setItem(sidebarPreferenceKey,desktopSidebarCollapsed?"1":"0");}catch{}
+  setSidebarOpen(false,true);
 }
 function activateScreen(screen,focusContent=true){
   if(!Object.prototype.hasOwnProperty.call(screenLabels,screen))return;
-  if(["empresas","empresas-cadastradas"].includes(screen)&&!isMaster())return;
+  if(["empresas","empresas-cadastradas","certificado"].includes(screen)&&!isMaster())return;
   if(screen==="trabalhadores"&&!isMaster()){cancelWorkerEdit();renderWorkerRegistration();}
   if(screen!=="biometria"&&biometricCapture)resetBiometricCapture();
   document.querySelectorAll(".nav button").forEach(button=>{
@@ -158,8 +183,12 @@ function activateScreen(screen,focusContent=true){
   });
   document.querySelectorAll(".screen").forEach(section=>section.classList.toggle("active",section.id==="screen-"+screen));
   setText("currentSectionLabel",screenLabels[screen]);setSidebarOpen(false);
+  if(screen==="entrega"||screen==="rapida")window.JP_UNIDADES?.load();
+  if(screen==="rapida"&&typeof loadQuickDelivery==="function")loadQuickDelivery();
+  if(screen==="relatorios"&&typeof openReports==="function")openReports();
   if(screen==="jpged"&&typeof loadJpged==="function")loadJpged();
-  if(screen==="biometria"&&typeof loadCompanyCertificate==="function")loadCompanyCertificate();
+  if(screen==="certificado"&&typeof loadCompanyCertificate==="function")loadCompanyCertificate();
+  if(screen==="biometria"&&isMaster()&&typeof loadFacialControl==="function")loadFacialControl();
   if(focusContent)$("mainContent")?.focus({preventScroll:true});
 }
 function setMsg(type,text){const el=$("loginMessage");el.className="message "+type;el.textContent=text}function hideMsg(){$("loginMessage").className="message hidden";$("loginMessage").textContent=""}
@@ -207,7 +236,17 @@ function finishLogin(authentication,username){
   if(!authentication?.IdToken)throw new Error("O serviço não confirmou a autenticação. Entre novamente.");
   saveAuth(authentication,username);rememberLogin(username);resetFirstAccess();$("password").value="";return showApp();
 }
-async function api(path,opts={}){const requestSession=sessionGeneration,requestCompany=companyGeneration;const scoped=/^\/api\/(trabalhadores|fichas|jpged)(\/|\?|$)|^\/api\/empresas\//.test(path);const cfg=window.JP_CONFIG;const auth=getAuth();const headers=Object.assign({},opts.headers||{});if(auth&&auth.idToken)headers.Authorization="Bearer "+auth.idToken;if(activeEmpresaId)headers["x-empresa-id"]=activeEmpresaId;if(opts.body&&!headers["content-type"])headers["content-type"]="application/json";let res;try{res=await fetch(cfg.apiBaseUrl+path,Object.assign({},opts,{headers}));}catch(error){if(requestSession!==sessionGeneration||(scoped&&requestCompany!==companyGeneration))error.code="SESSION_CHANGED";throw error;}const text=await res.text();let body=text;try{body=JSON.parse(text)}catch(e){}if(requestSession!==sessionGeneration||(scoped&&requestCompany!==companyGeneration)){const error=new Error("A sessão ou a empresa mudou durante a consulta.");error.code="SESSION_CHANGED";throw error;}return {status:res.status,body}}
+const recentListWrites=new Map();
+function listReadContext(path,opts={},recentId=""){
+  const match=path.match(/^\/api\/(empresas|trabalhadores|fichas|epis)(?:\?|$)/);
+  if(!match)return {path};
+  const group=match[1],key=[sessionGeneration,['empresas','epis'].includes(group)?'*':activeEmpresaId,group].join(':');
+  const now=Date.now();for(const [k,value] of recentListWrites)if(now-value.at>120000)recentListWrites.delete(k);
+  const recent=recentListWrites.get(key)?.ids||[];
+  const ids=recentId?[...new Set([recentId,...recent])].slice(0,50):recent;
+  return {key,path:(!opts.method||opts.method==='GET')&&ids.length?path+(path.includes('?')?'&':'?')+'recentIds='+encodeURIComponent(ids.join(',')):path};
+}
+async function api(path,opts={},recentId=""){const requestSession=sessionGeneration,requestCompany=companyGeneration;const scoped=/^\/api\/(trabalhadores|fichas|jpged|biometria|kits|relatorios)([/?]|$)|^\/api\/empresas\//.test(path);const cfg=window.JP_CONFIG;const auth=getAuth();const headers=Object.assign({},opts.headers||{});if(auth&&auth.idToken)headers.Authorization="Bearer "+auth.idToken;if(activeEmpresaId)headers["x-empresa-id"]=activeEmpresaId;if(opts.body&&!headers["content-type"])headers["content-type"]="application/json";const listContext=listReadContext(path,opts,recentId);let res;try{res=await fetch(cfg.apiBaseUrl+listContext.path,Object.assign({},opts,{headers}));}catch(error){if(requestSession!==sessionGeneration||(scoped&&requestCompany!==companyGeneration))error.code="SESSION_CHANGED";throw error;}const text=await res.text();let body=text;try{body=JSON.parse(text)}catch(e){}if(requestSession!==sessionGeneration||(scoped&&requestCompany!==companyGeneration)){const error=new Error("A sessão ou a empresa mudou durante a consulta.");error.code="SESSION_CHANGED";throw error;}if(listContext.key&&opts.method==='POST'&&res.status>=200&&res.status<300&&body?.ok!==false&&body?.item?.id){const ids=[body.item.id,...(recentListWrites.get(listContext.key)?.ids||[])];recentListWrites.set(listContext.key,{ids:[...new Set(ids)].slice(0,50),at:Date.now()});}return {status:res.status,body}}
 function write(data){$("apiOutput").textContent=typeof data==="string"?data:JSON.stringify(data,null,2)}function asArray(resp){return resp&&resp.body&&Array.isArray(resp.body.items)?resp.body.items:[]}function escapeHtml(s){return String(s??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]))}
 function ensureSuccess(result, fallback="Não foi possível concluir a operação.") {
   if (result.status < 200 || result.status >= 300 || result.body?.ok === false) {
@@ -221,6 +260,7 @@ function ensureSuccess(result, fallback="Não foi possível concluir a operaçã
   return result;
 }
 function clearSessionData(clearDrafts=false) {
+  recentListWrites.clear();
   workerListPage=1;if($("trabalhadorSearch"))$("trabalhadorSearch").value="";if($("workerStatusFilter"))$("workerStatusFilter").value="Ativo";
   workerRegistrationCompany="";if($("workerRegistrationMethod"))$("workerRegistrationMethod").value="";
   clearCompanyPdf();
@@ -230,6 +270,7 @@ function clearSessionData(clearDrafts=false) {
   logoCreateLoading=false;companySaving=false;updateCompanySubmitButton();
   ["trabalhadorForm","epiForm","entregaForm","empresaAccessForm"].forEach(id=>{const button=$(id)?.querySelector('button[type="submit"]');if(button)button.disabled=false;});
   cache={empresas:[],trabalhadores:[],epis:[],fichas:[]};
+  equipmentCatalogSummary=null;if(typeof clearExistingEquipment==='function')clearExistingEquipment();
   clearEntregaDraft();
   activeEmpresaId="";localStorage.removeItem(activeCompanyKey);sessionStorage.removeItem(activeCompanyKey);
   ["empresasList","trabalhadoresList","episList","fichasList","dashboardFichas","nextActions"].forEach(id=>$(id).textContent="");
@@ -238,7 +279,7 @@ function clearSessionData(clearDrafts=false) {
   $("userBadge").textContent="Usuário autenticado";
   resetDiagnostics();renderConfigSummary();setSidebarOpen(false);renderRoleAccess();resetFirstAccess();clearCredentials();clearImportPreview();resetCompanyLogoEditor();
   clearAppError();renderEntregaOptions();$("caMessage").className="message hidden";$("caMessage").textContent="";
-  if(clearDrafts){["empresaForm","trabalhadorForm","epiForm","entregaForm"].forEach(id=>$(id).reset());empresaLogoDraft="";empresaRequestId="";companyLoginAutomatic=true;setLogoPreview("empresaLogoPreview","empresaLogoPreviewWrap","");updateEquipmentKind();}
+  if(clearDrafts){window.JP_EMPRESA_UNIDADES?.reset($("empresaForm"));["empresaForm","trabalhadorForm","epiForm","entregaForm"].forEach(id=>$(id).reset());empresaLogoDraft="";empresaRequestId="";companyLoginAutomatic=true;setLogoPreview("empresaLogoPreview","empresaLogoPreviewWrap","");updateEquipmentKind();}
 }
 function handleAppError(error) {
   if (error.code === "SESSION_CHANGED") return;
@@ -291,30 +332,33 @@ async function testCA(){
   }catch(error){if(generation!==sessionGeneration||error.code==="SESSION_CHANGED")return;setStatusBadge("caStatusBadge","Indisponível","error");setText("caStatusText","Não foi possível consultar o CA. Tente novamente ou abra a consulta oficial do MTE.");write(error.message);}
   finally{if(button&&generation===sessionGeneration)button.disabled=false;}
 }
-async function refreshAll(recentFichaId=''){
-  clearAppError();
-  await Promise.all([refreshEpis(false),(async()=>{
-  await refreshEmpresas(false);
-  if(typeof loadCompanyCertificate==='function')void loadCompanyCertificate();
-  if(activeEmpresaId){
-    await Promise.all([refreshTrabalhadores(false),refreshFichas(false,recentFichaId)]);
-  }else{
+function renderOverview(){
+  $("metricEmpresas").textContent=cache.empresas.length;
+  $("metricTrabalhadores").textContent=cache.trabalhadores.length;
+  $("metricEpis").textContent=equipmentCatalogSummary?.total??cache.epis.length;
+  $("metricFichas").textContent=cache.fichas.length;
+  renderDashboard();renderConfigSummary();
+}
+async function refreshCompanyData(){
+  const session=sessionGeneration,company=companyGeneration;
+  if(typeof loadCompanyCertificate==='function')loadCompanyCertificate();
+  if(activeEmpresaId)await Promise.all([refreshTrabalhadores(false),refreshFichas(false)]);
+  else{
     cache.trabalhadores=[];cache.fichas=[];
     $("trabalhadoresList").textContent="Selecione uma empresa.";
     $("fichasList").textContent="Selecione uma empresa.";
     renderEntregaOptions();
   }
-  })()]);
-  $("metricEmpresas").textContent=cache.empresas.length;
-  $("metricTrabalhadores").textContent=cache.trabalhadores.length;
-  $("metricEpis").textContent=cache.epis.length;
-  $("metricFichas").textContent=cache.fichas.length;
-  renderDashboard();
-  renderConfigSummary();
-  await restoreImportPreview();
+  if(session!==sessionGeneration||company!==companyGeneration)return;
+  renderOverview();await restoreImportPreview();
+}
+async function refreshAll(){
+  clearAppError();
+  await Promise.all([refreshEpis(false),refreshEmpresas(false).then(()=>refreshCompanyData())]);
+  renderOverview();
 }
 function renderDashboard(){const banner=$("actionBanner");if(!activeEmpresaId&&isMaster()){banner.classList.remove("hidden")}else banner.classList.add("hidden");const actions=[];if(!cache.empresas.length)actions.push(isMaster()?"Cadastre a primeira empresa cliente.":"Solicite ao administrador a vinculação deste acesso à sua empresa.");if(activeEmpresaId&&!cache.trabalhadores.length)actions.push(isMaster()?"Cadastre trabalhadores ou importe a equipe pelo Excel.":"Inclua sua equipe pelo botão Novo colaborador.");if(activeEmpresaId&&!cache.epis.length)actions.push("Cadastre equipamentos no catálogo compartilhado.");if(activeEmpresaId&&cache.trabalhadores.length&&cache.epis.length)actions.push("Gere uma ficha de EPI.");$("nextActions").innerHTML=actions.length?actions.map(a=>`<div class="item"><strong>${escapeHtml(a)}</strong></div>`).join(""):'<div class="item"><strong>Fluxo inicial concluído.</strong><small>Você já pode gerar e acompanhar fichas de EPI.</small></div>';$("dashboardFichas").innerHTML=cache.fichas.length?cache.fichas.slice(0,6).map(f=>itemHtml(f,[f.trabalhadorNome||f.trabalhadorId,f.tipo,f.status,f.data])).join(""):"Nenhuma ficha gerada para a empresa selecionada."}
-async function refreshEmpresas(update=true){const r=await api("/api/empresas");ensureSuccess(r,"Não foi possível carregar as empresas.");cache.empresas=asArray(r);renderEmpresas();if(update)await refreshAllSafe();return r}
+async function refreshEmpresas(update=true){const previousCompany=activeEmpresaId;const r=await api("/api/empresas");ensureSuccess(r,"Não foi possível carregar as empresas.");cache.empresas=alphabetical(asArray(r),e=>String(e.nome||"Empresa").trim());renderEmpresas();if(update){if(previousCompany!==activeEmpresaId)await refreshCompanyData();renderEntregaOptions();renderOverview();}return r}
 function renderEmpresas(){
   const el=$("empresasList"),sel=$("empresaAtivaSelect");if(!el||!sel)return;sel.innerHTML='<option value="">Selecione uma empresa</option>';
   if(!cache.empresas.some(e=>String(e.id)===String(activeEmpresaId))){companyGeneration++;closeOperations();if(biometricCapture)resetBiometricCapture();clearImportPreview();saveActiveCompany(cache.empresas[0]?.id||"");}
@@ -339,29 +383,39 @@ function renderTrabalhadores(){
   if($('workerPagePrevious'))$('workerPagePrevious').disabled=workerListPage<=1;
   if($('workerPageNext'))$('workerPageNext').disabled=workerListPage>=pages;
 }
-async function refreshTrabalhadores(update=true){if(!activeEmpresaId){$("trabalhadoresList").textContent="Selecione uma empresa.";return;}const r=await api("/api/trabalhadores");ensureSuccess(r,"Não foi possível carregar os trabalhadores.");cache.trabalhadores=alphabetical(asArray(r),t=>t.nomeCompleto||t.nome||t.name);renderTrabalhadores();renderEntregaOptions();if(update)await refreshAllSafe();return r;}
+async function refreshTrabalhadores(update=true){if(!activeEmpresaId){$("trabalhadoresList").textContent="Selecione uma empresa.";return;}const r=await api("/api/trabalhadores");ensureSuccess(r,"Não foi possível carregar os trabalhadores.");cache.trabalhadores=alphabetical(asArray(r),t=>t.nomeCompleto||t.nome||t.name);renderTrabalhadores();renderEntregaOptions();if(update)renderOverview();return r;}
 function isWithoutCA(item){return item.tipo==="sem_ca"||item.semCA===true;}
-function equipmentLabel(item){return isWithoutCA(item)?"Sem CA":"CA "+(item.ca||"não informado");}
-function equipmentDescription(item){return [item.nomeCurto||window.JP_FICHA.equipmentName(item)||"Equipamento",item.modelo?"Modelo: "+item.modelo:"",item.tamanho?"Tamanho: "+item.tamanho:""].filter(Boolean).join(" · ");}
-function renderEpis(){
-  const search=normalizeSearch($("epiSearch")?.value);const rows=cache.epis.filter(item=>!search||normalizeSearch([item.descricao||item.name,item.fabricante,item.ca,item.modelo,item.tamanho,equipmentLabel(item)].join(" ")).includes(search));
-  $("episList").innerHTML=rows.length?rows.map(e=>itemHtml({...e,nome:e.nomeCurto||window.JP_FICHA.equipmentName(e)},[equipmentLabel(e),e.fabricante,[e.modelo?"Modelo: "+e.modelo:"",e.tamanho?"Tamanho: "+e.tamanho:""].filter(Boolean).join(" · "),isWithoutCA(e)?"":e.validade||e.validity,isWithoutCA(e)?"Equipamento sem Certificado de Aprovação":e.situacao||e.status])).join(""):search?"Nenhum equipamento corresponde à busca.":"Nenhum equipamento cadastrado no catálogo compartilhado.";
+const nonEpiKinds=Object.freeze({instrumento:'Instrumento',uniforme:'Uniforme',acessorio:'Acessório',outro_nao_epi:'Outro equipamento (não EPI)'});
+function equipmentLabel(item){return isWithoutCA(item)?(nonEpiKinds[item.enquadramento]?'CA não aplicável':'Sem CA'):'CA '+(item.ca||'não informado');}
+function updateDeliveryClassification(){
+  const item=cache.epis.find(e=>e.id===$('entregaEpi')?.value),field=$('entregaEnquadramento');
+  if(!field)return;
+  const without=Boolean(item&&isWithoutCA(item));$('entregaEnquadramentoField')?.classList.toggle('hidden',!without);field.disabled=!without;
+  if(field.dataset.epiId!==item?.id){field.value=nonEpiKinds[item?.enquadramento]?item.enquadramento:'';field.dataset.epiId=item?.id||'';}
 }
-async function refreshEpis(update=true){const r=await api("/api/epis");ensureSuccess(r,"Não foi possível carregar o catálogo de equipamentos.");cache.epis=alphabetical(asArray(r),e=>e.descricao||e.name);renderEpis();renderEntregaOptions();if(update)await refreshAllSafe();return r;}
+function equipmentDescription(item){return [item.nomeCurto||window.JP_FICHA.equipmentName(item)||"Equipamento",item.modelo?"Modelo: "+item.modelo:"",item.tamanho?"Tamanho: "+item.tamanho:""].filter(Boolean).join(" · ");}
+let equipmentCatalogSummary=null;
+function renderEpis(){
+  const total=equipmentCatalogSummary?.total??cache.epis.length;
+  setText('episList',`${total.toLocaleString('pt-BR')} equipamentos disponíveis`);
+  setText('epiCatalogSource',equipmentCatalogSummary?.sourceDate?`Relatório CA de ${window.JP_FICHA.formatDate(equipmentCatalogSummary.sourceDate)} · Compartilhado com todas as empresas`:'Catálogo compartilhado com todas as empresas');
+}
+async function refreshEpis(update=true){const r=await api("/api/epis");ensureSuccess(r,"Não foi possível carregar o catálogo de equipamentos.");equipmentCatalogSummary=r.body?.catalogo||null;const retained=cache.epis.filter(e=>e.origemCadastro==='relatorio_ca');cache.epis=alphabetical([...asArray(r),...retained.filter(item=>!asArray(r).some(e=>e.ca===item.ca))],e=>e.descricao||e.name||e.nomeCurto);renderEpis();renderEntregaOptions();if(update)renderOverview();return r;}
 function renderFichas(){
   const showDeleted=$('showDeletedFichas')?.checked===true;
-  const rows=cache.fichas.filter(f=>showDeleted||f.status!=='cancelada');
-  $('fichasList').innerHTML=rows.length?rows.map(f=>`<div class="ficha-row"><div><strong>${escapeHtml(f.trabalhadorNome||f.trabalhadorId)}</strong><small>${escapeHtml(f.numero||f.id)} · ${escapeHtml(f.tipo)} · ${escapeHtml(f.data)}</small></div><div class="item-actions"><span class="ficha-state ${f.status==='assinada'&&f.assinaturaBiometrica?.verificada===true?'signed':''}">${escapeHtml(typeof fichaStatus==='function'?fichaStatus(f):f.status==='pendente'?'Não assinada':f.status)}</span><button class="btn btn-secondary" type="button" data-ficha-id="${escapeHtml(f.id)}" onclick="imprimirFicha(this.dataset.fichaId)">Imprimir</button>${f.status!=='cancelada'?`<button class="btn btn-danger" type="button" data-delete-ficha="${escapeHtml(f.id)}" onclick="deleteFicha(this.dataset.deleteFicha)">Excluir</button>`:''}</div></div>`).join(''):'Nenhuma ficha cadastrada.';
+  const completed=f=>f.status==='assinada'&&f.assinaturaBiometrica?.verificada===true&&f.certificacao?.status==='certificado'&&Boolean(f.certificacao?.documentId);
+  const rows=cache.fichas.filter(f=>(showDeleted||f.status!=='cancelada')&&!completed(f));
+  $('fichasList').innerHTML=rows.length?rows.map(f=>`<div class="ficha-row"><div><strong>${escapeHtml(f.trabalhadorNome||f.trabalhadorId)}</strong><small>${escapeHtml(f.numero||f.id)} · ${escapeHtml(f.tipo)} · ${escapeHtml(f.data)}</small></div><div class="item-actions"><span class="ficha-state ${f.status==='assinada'&&f.assinaturaBiometrica?.verificada===true?'signed':''}">${escapeHtml(typeof fichaStatus==='function'?fichaStatus(f):f.status==='pendente'?'Não assinada':f.status)}</span><button class="btn btn-secondary" type="button" data-ficha-id="${escapeHtml(f.id)}" onclick="imprimirFicha(this.dataset.fichaId)">Imprimir</button>${f.status!=='cancelada'?`<button class="btn btn-danger" type="button" data-delete-ficha="${escapeHtml(f.id)}" onclick="deleteFicha(this.dataset.deleteFicha)">Excluir</button>`:''}</div></div>`).join(''):'Nenhuma ficha pendente ou em processo. Fichas assinadas e certificadas ficam no JPGED. <button class="btn btn-secondary" type="button" onclick="goScreen(\'jpged\')">Abrir JPGED</button>';
 }
-async function refreshFichas(update=true,recentId=''){if(!activeEmpresaId){$("fichasList").textContent="Selecione uma empresa.";return}const r=await api("/api/fichas"+(recentId?"?recentIds="+encodeURIComponent(recentId):""));ensureSuccess(r,"Não foi possível carregar as fichas.");cache.fichas=asArray(r);renderFichas();if(update)await refreshAllSafe();return r}
+async function refreshFichas(update=true,recentId=''){if(!activeEmpresaId){$("fichasList").textContent="Selecione uma empresa.";return}const r=await api("/api/fichas",{},recentId);ensureSuccess(r,"Não foi possível carregar as fichas.");cache.fichas=asArray(r);renderFichas();if(update)renderOverview();return r}
 async function refreshAllSafe(){try{await refreshAll()}catch(error){handleAppError(error)}}
 function renderEntregaOptions(preserveWorker=false){
   const companySelect=$("entregaEmpresa");
   if(companySelect){companySelect.innerHTML='<option value="">Selecione uma empresa</option>'+cache.empresas.map(item=>`<option value="${escapeHtml(item.id)}">${escapeHtml(item.nome||"Empresa")}</option>`).join("");companySelect.value=activeEmpresaId;companySelect.disabled=!isMaster();}
   const tsel=$("entregaTrabalhador"),esel=$("entregaEpi"),devolucao=$("entregaTipo")?.value==='Devolução';
   if(tsel){const selected=tsel.value,workers=cache.trabalhadores.filter(t=>(!t.empresaId||String(t.empresaId)===String(activeEmpresaId))&&(devolucao||t.status!=='Inativo'||((preserveWorker||entregaItems.length)&&t.id===selected)));tsel.innerHTML=workers.map(t=>`<option value="${escapeHtml(t.id)}">${escapeHtml(t.nomeCompleto||t.nome||"Trabalhador")}${t.status==='Inativo'?' · Inativo':''}</option>`).join("");if(workers.some(t=>t.id===selected))tsel.value=selected;tsel.disabled=!activeEmpresaId||!workers.length||entregaItems.length>0||entregaSaving;}
-  if(esel){const selected=esel.value;esel.innerHTML='<option value="">Selecione um EPI</option>'+cache.epis.map(e=>`<option value="${escapeHtml(e.id)}">${escapeHtml(equipmentDescription(e)+" - "+equipmentLabel(e))}</option>`).join("");esel.value=cache.epis.some(e=>e.id===selected)?selected:"";}
-  renderEntregaDraft();
+  if(esel){const selected=esel.value;esel.innerHTML='<option value="">Selecione um equipamento</option>'+cache.epis.map(e=>`<option value="${escapeHtml(e.id)}">${escapeHtml(equipmentDescription(e)+" - "+equipmentLabel(e))}</option>`).join("");esel.value=cache.epis.some(e=>e.id===selected)?selected:"";}
+  renderEntregaDraft();updateDeliveryClassification();window.JP_UNIDADES?.workerChanged("delivery");
 }
 function clearEntregaDraft(){
   entregaItems=[];entregaDraftWorker="";entregaDraftCompany="";entregaSaving=false;
@@ -371,7 +425,7 @@ function renderEntregaDraft(){
   $("entregaItemsSection")?.classList.toggle("hidden",!entregaItems.length);
   const worker=cache.trabalhadores.find(item=>item.id===entregaDraftWorker);
   setText("entregaItemsCount",`${entregaItems.length} ${entregaItems.length===1?'item adicionado':'itens adicionados'}${worker?' · '+(worker.nomeCompleto||worker.nome||''):''}`);
-  if($("entregaItemsList"))$("entregaItemsList").innerHTML=entregaItems.map((item,index)=>`<li class="delivery-item-row"><div class="delivery-item-details"><strong>${escapeHtml(item.nome)}</strong><small>${escapeHtml(item.caLabel)} · Quantidade: ${item.quantidade}</small><span class="delivery-item-type ${item.tipoMovimentacao==='Devolução'?'return':''}">${escapeHtml(item.tipoMovimentacao)} de EPI</span></div><button class="text-button" type="button" data-remove-delivery="${index}" aria-label="Remover item ${index+1}" ${entregaSaving?'disabled':''}>Remover</button></li>`).join("");
+  if($("entregaItemsList"))$("entregaItemsList").innerHTML=entregaItems.map((item,index)=>`<li class="delivery-item-row"><div class="delivery-item-details"><strong>${escapeHtml(item.nome)}</strong><small>${escapeHtml(item.caLabel)} · Quantidade: ${item.quantidade}</small><span class="delivery-item-type ${item.tipoMovimentacao==='Devolução'?'return':''}">${escapeHtml(item.tipoMovimentacao)}</span></div><button class="text-button" type="button" data-remove-delivery="${index}" aria-label="Remover item ${index+1}" ${entregaSaving?'disabled':''}>Remover</button></li>`).join("");
   ["entregaEpi","entregaQuantidade","entregaTipo","entregaAddItem","entregaClearItems"].forEach(id=>{if($(id))$(id).disabled=entregaSaving;});
   if($("entregaEpi"))$("entregaEpi").required=!entregaItems.length;
   if($("entregaQuantidade"))$("entregaQuantidade").required=!entregaItems.length;
@@ -390,7 +444,9 @@ function entregaInputItem(body,worker){
   if(!Number.isSafeInteger(quantidade)||quantidade<1||quantidade>100000)throw new Error("Informe uma quantidade inteira maior que zero, até 100.000.");
   if(!['Entrega','Devolução'].includes(tipoMovimentacao))throw new Error("Selecione o tipo de movimentação.");
   if(worker.status==='Inativo'&&tipoMovimentacao!=='Devolução')throw new Error("O trabalhador está inativo. Apenas devoluções são permitidas.");
-  return {epiId:epi.id,quantidade,tipoMovimentacao,nome:equipmentDescription(epi),caLabel:equipmentLabel(epi)};
+  const enquadramento=isWithoutCA(epi)?(body.enquadramento||epi.enquadramento||'nao_classificado'):'epi';
+  if(isWithoutCA(epi)&&!nonEpiKinds[enquadramento])throw new Error('Classifique o item sem CA. Um EPI sujeito a CA deve ser cadastrado com o seu certificado.');
+  return {epiId:epi.id,quantidade,tipoMovimentacao,semCA:isWithoutCA(epi),enquadramento,nome:equipmentDescription(epi),caLabel:equipmentLabel({...epi,enquadramento})};
 }
 function addEntregaItem(){
   if(entregaSaving||!requireEmpresa())return;
@@ -399,13 +455,16 @@ function addEntregaItem(){
     const body=formDataObj($("entregaForm")),worker=entregaWorker(entregaDraftWorker||body.trabalhadorId);
     if(entregaItems.length>=100)throw new Error("Uma ficha admite até 100 itens.");
     entregaItems.push(entregaInputItem(body,worker));entregaDraftWorker=worker.id;entregaDraftCompany=activeEmpresaId;
-    $("entregaEpi").value="";$("entregaQuantidade").value="1";renderEntregaDraft();$("entregaEpi").focus();
+    $("entregaEpi").value="";$("entregaQuantidade").value="1";renderEntregaDraft();updateDeliveryClassification();$("entregaEpi").focus();
   }catch(error){handleAppError(error);}
 }
 function updateEquipmentKind(){
+  if(typeof clearExistingEquipment==='function')clearExistingEquipment();
   const without=$("epiSemCa")?.checked===true;
   $("epiCaFields")?.classList.toggle("hidden",without);$("epiCaDetails")?.classList.toggle("hidden",without);$("epiSemCaHelp")?.classList.toggle("hidden",!without);
   ["caInput","epiValidade","epiSituacao"].forEach(id=>{const input=$(id);if(input){input.disabled=without;if(without)input.value="";}});
+  $('epiEnquadramentoField')?.classList.toggle('hidden',!without);
+  if($('epiEnquadramento')){$('epiEnquadramento').disabled=!without;$('epiEnquadramento').required=without;}
   if($("caInput"))$("caInput").required=!without;
   if($("consultarCaButton"))$("consultarCaButton").disabled=without;
   $("caMessage").className="message hidden";$("caMessage").textContent="";
@@ -427,8 +486,7 @@ async function previewCompanyPdf(event){
   companyPdfLoading=true;updateCompanySubmitButton();$("empresaPdfFile").disabled=true;
   const message=$("empresaPdfMessage");message.className="message warn";message.textContent="Lendo o cartão CNPJ…";
   try{
-    const base=(window.JP_CONFIG.appBasePath||"/EntregaEPI/").replace(/\/?$/, "/");
-    const {readCompanyPdf}=await import(base+"assets/company-pdf.mjs?v=20261010-empresas");
+    const {readCompanyPdf}=await import(appAssetBase+"company-pdf.mjs?v=20261113-cache-fix1");
     if(!current())return;
     const result=await readCompanyPdf(file,{signal:controller.signal});if(!current())return;
     companyPdfDraft=result.fields;
@@ -536,10 +594,12 @@ async function submitCompany(event){
   event.preventDefault();if(!isMaster()){handleAppError(new Error("O cadastro de empresas e acessos é realizado pelo Master."));return;}
   const form=event.target,button=form.querySelector('button[type="submit"]'),generation=sessionGeneration;if(button.disabled||logoCreateLoading)return;companySaving=true;updateCompanySubmitButton();clearAppError();clearCredentials();
   try{
-    const body=formDataObj(form);body.logoDataUrl=empresaLogoDraft;
+    const body=formDataObj(form);body.logoDataUrl=empresaLogoDraft;body.unidades=window.JP_EMPRESA_UNIDADES?.changes(form)||[];
     if(!empresaRequestId)empresaRequestId=createRequestId();body.requestId=empresaRequestId;
     const result=ensureSuccess(await api("/api/empresas",{method:"POST",body:JSON.stringify(body)}),"Não foi possível cadastrar a empresa.");
     if(!result.body?.item?.id)throw new Error("O serviço não confirmou o cadastro da empresa. Tente novamente.");
+    if(result.body.unidadesPendentes){await refreshEmpresas(false);throw new Error(result.body.warning+' Clique em Cadastrar novamente para retomar, ou abra Editar empresa.');}
+    window.JP_EMPRESA_UNIDADES?.reset(form);
     companyGeneration++;const selectedGeneration=companyGeneration;clearImportPreview();resetCompanyLogoEditor();saveActiveCompany(result.body.item.id);
     form.reset();updateEmployerRegistration();clearCompanyPdf();empresaRequestId="";empresaLogoDraft="";companyLoginAutomatic=true;setLogoPreview("empresaLogoPreview","empresaLogoPreviewWrap","");
     await refreshAll();if(generation!==sessionGeneration||selectedGeneration!==companyGeneration)return;showCompanyAccess(result,body.cnpj);
@@ -694,7 +754,7 @@ async function confirmWorkersImport(){
 function downloadWorkersTemplate(){
   if(!isMaster())return;
   if(!workerRegistrationCompany||workerRegistrationCompany!==activeEmpresaId){$("workerCompanySelect")?.focus();return;}
-  const anchor=document.createElement("a");anchor.href=(window.JP_CONFIG.appBasePath||"/EntregaEPI/").replace(/\/?$/, "/")+"assets/modelo-trabalhadores.xlsx";anchor.download="Modelo_Trabalhadores_JP_EntregaEPI.xlsx";document.body.appendChild(anchor);anchor.click();anchor.remove();
+  const anchor=document.createElement("a");anchor.href=appAssetBase+"modelo-trabalhadores.xlsx";anchor.download="Modelo_Trabalhadores_JP_EntregaEPI.xlsx";document.body.appendChild(anchor);anchor.click();anchor.remove();
 }
 async function consultarCA(){
   if($("epiSemCa")?.checked)return;
@@ -702,6 +762,7 @@ async function consultarCA(){
   const ca=$("caInput").value.trim();
   const message=$("caMessage");
   if(!ca){message.className="message warn";message.textContent="Informe o número do CA.";return;}
+  if(typeof checkExistingEquipment==='function'&&await checkExistingEquipment())return;
   ["epiNome","epiDescricao","epiFabricante","epiValidade","epiSituacao"].forEach(id=>$(id).value="");
   message.className="message warn";message.textContent="Consultando CA...";
   try{
@@ -739,12 +800,13 @@ async function consultarCA(){
 }
 function getBiometricClient(){
   if(!window.JP_BIOMETRIA)throw new Error('Atualize a página para carregar a integração do leitor.');
+  if(window.JP_BIOMETRIA.platformSupport()===false)throw window.JP_BIOMETRIA.failure('BIO_PLATFORM');
   if(!biometricClient)biometricClient=window.JP_BIOMETRIA.createClient();
   return biometricClient;
 }
 function setBiometricControls(busy){
   biometricBusy=busy;
-  ['bioTestButton','bioOpenTestButton','bioStartButton','startupBioButton','startupBioStartButton'].forEach(id=>{if($(id))$(id).disabled=busy;});
+  ['bioTestButton','bioOpenTestButton','bioStartButton','startupBioButton','startupBioStartButton'].forEach(id=>{if($(id))$(id).disabled=busy||window.JP_BIOMETRIA?.platformSupport()===false;});
   if($('bioCaptureButton'))$('bioCaptureButton').disabled=busy||biometricCapture?.confirmationStarted===true;
   if($('bioRegisterButton'))$('bioRegisterButton').disabled=busy||!biometricCapture?.image||!biometricCapture?.fichaId;
   if($('bioFingerSelect'))$('bioFingerSelect').disabled=busy||biometricCapture?.confirmationStarted===true;
@@ -775,11 +837,37 @@ function closeBiometricCapture(){
   if(confirmationStarted){activateScreen('fichas');$('appMessage').className='message warn';setText('appMessage','O envio da captura foi iniciado. Confira a situação atual da ficha na lista.');refreshFichas(false).catch(handleAppError);}
 }
 function biometricMessage(kind,message){const element=$('bioCaptureResult');if(element){element.className='message '+kind;element.textContent=message;}}
+function showBiometricUpdate(status,comparison){
+  const unknown=comparison===null;
+  setStatusBadge('bioStatusBadge',unknown?'Versão não confirmada':'Atualizar JP Biometria','warning');
+  setText('bioStatusTitle',unknown?'Confira a versão do JP Biometria':('JP Biometria '+status.version+' precisa de atualização'));
+  const reason=unknown?'Não foi possível confirmar a versão instalada.':'Versão instalada '+status.version+'.';
+  const updater=/^12\.10\.0(?:-(?:bio1|bio2|cert1))?$/.test(String(status.version))?$('downloadAtualizadorLink'):null;
+  const action=unknown?'Verifique o leitor novamente.':updater?'Extraia o ZIP, abra Ativar.cmd uma vez no seu perfil e entre novamente no Windows. A atualização será automática nos próximos acessos.':'Instale o pacote completo e ative as atualizações na Central de Downloads.';
+  const diagnostic=status.runtimeMessage?' '+status.runtimeMessage:'';
+  setText('bioStatusText',reason+' É necessário o JP Biometria '+minimumBiometricVersion+' ou superior. '+action+diagnostic);
+  // Reuse the official download and its read-only monitor. No automatic download or execution.
+  const repair=updater||$('downloadBiometriaLink');
+  if(unknown||!repair?.href)return;
+  for(const id of ['bioStatusText','startupBioText']){
+    const target=$(id);
+    if(!target)continue;
+    const button=document.createElement('button');
+    button.type='button';button.className='text-button';button.textContent=updater?'Baixar atualizador':'Baixar instalador completo';
+    button.addEventListener('click',()=>repair.click());
+    target.append(' ',button);
+  }
+}
 function showBiometricStatus(status){
   setText('startupBioButton','Verificar leitor');
-  setStatusBadge('bioStatusBadge',status.ready&&!status.verificationAvailable?'Atualizar para assinatura':status.ready?'Leitor conectado':status.upgradeRequired?'Atualizar componente local':'Requer atenção',status.ready&&status.verificationAvailable?'success':'warning');
-  setText('bioStatusTitle',status.ready?'O agente informou um leitor conectado':status.upgradeRequired?'O agente local precisa ser atualizado':status.runtimeTitle||'O agente local precisa de atenção');
-  setText('bioStatusText',status.ready&&!status.verificationAvailable?'Leitor conectado para captura. Atualize o JP Biometria para cadastrar e comparar digitais na assinatura das fichas.':status.ready?'Faça uma captura para conferir o funcionamento. A detecção do leitor não confirma a identidade de um trabalhador.':status.upgradeRequired?window.JP_BIOMETRIA.failure('BIO_AGENT_UPDATE').message:status.runtimeMessage|| (status.busy?'O agente informou uma operação em andamento. Aguarde a conclusão antes de verificar ou capturar novamente.':status.checking?window.JP_BIOMETRIA.failure('BIO_CHECKING').message:status.sdkMissing?'O agente respondeu, mas informou que o SDK NITGEN não está disponível. Confira a instalação local.':status.captureAvailable===false?'O componente local está atualizado, mas a captura não está disponível. Confira a configuração de Java e do SDK NITGEN.':'O agente respondeu, mas não confirmou um leitor pronto. Feche o utilitário de diagnóstico NITGEN, confira o cabo USB e verifique novamente.'));
+  const comparison=compareBiometricVersion(status.version);
+  if(comparison===null||comparison<0){
+    showBiometricUpdate(status,comparison);
+  }else{
+    setStatusBadge('bioStatusBadge',status.ready&&!status.verificationAvailable?'Atualizar para assinatura':status.ready?'Leitor conectado':status.upgradeRequired?'Atualizar componente local':'Requer atenção',installedVersionReady(status)?'success':'warning');
+    setText('bioStatusTitle',status.ready?'O agente informou um leitor conectado':status.upgradeRequired?'O agente local precisa ser atualizado':status.runtimeTitle||'O agente local precisa de atenção');
+    setText('bioStatusText',status.ready&&!status.verificationAvailable?'Leitor conectado para captura. Atualize o JP Biometria para cadastrar e comparar digitais na assinatura das fichas.':status.ready?'Faça uma captura para conferir o funcionamento. A detecção do leitor não confirma a identidade de um trabalhador.':status.upgradeRequired?window.JP_BIOMETRIA.failure('BIO_AGENT_UPDATE').message:status.runtimeMessage|| (status.busy?'O agente informou uma operação em andamento. Aguarde a conclusão antes de verificar ou capturar novamente.':status.checking?window.JP_BIOMETRIA.failure('BIO_CHECKING').message:status.sdkMissing?'O agente respondeu, mas informou que o SDK NITGEN não está disponível. Confira a instalação local.':status.captureAvailable===false?'O componente local está atualizado, mas a captura não está disponível. Confira a configuração de Java e do SDK NITGEN.':'O agente respondeu, mas não confirmou um leitor pronto. Feche o utilitário de diagnóstico NITGEN, confira o cabo USB e verifique novamente.'));
+  }
   setText('bioOutput',JSON.stringify({agente:status.service,versao:status.version,porta:status.port,leitorDetectado:status.readerDetected,resultado:status.code,tentativas:biometricClient?.getDiagnostics()||[]},null,2));
 }
 function showBiometricFailure(error,step='conexao'){
@@ -794,7 +882,16 @@ function showBiometricFailure(error,step='conexao'){
   setText('bioOutput',JSON.stringify({etapa:step,codigo:code,...(Number.isInteger(error.httpStatus)?{http:error.httpStatus}:{}),tentativas:biometricClient?.getDiagnostics()||[]},null,2));
   return message;
 }
+function showBiometricPlatform(){
+  setStatusBadge('bioStatusBadge','Captura no Windows','warning');
+  setText('bioStatusTitle','Use um computador Windows para capturar digitais');
+  setText('bioStatusText',window.JP_BIOMETRIA.failure('BIO_PLATFORM').message);
+  setText('bioCheckedAt','Consultas e documentos disponíveis neste dispositivo.');
+  setText('bioOutput','A captura local não foi iniciada: este dispositivo não executa o componente Windows.');
+  ['bioTestButton','bioOpenTestButton','bioStartButton','startupBioButton','startupBioStartButton','bioCaptureButton'].forEach(id=>{if($(id))$(id).disabled=true;});
+}
 function requestBiometricStart(){
+  if(window.JP_BIOMETRIA?.platformSupport()===false){showBiometricPlatform();return false;}
   if(Date.now()-biometricStartAt<3000)return false;
   biometricStartAt=Date.now();
   const frame=document.createElement('iframe');frame.hidden=true;frame.setAttribute('title','Abrir JP Biometria');frame.src='jpbiometria://start';document.body.appendChild(frame);
@@ -813,6 +910,7 @@ function startBiometriaLocal(){
   return testBiometriaLocal({started:true});
 }
 async function testBiometriaLocal({automatic=false,started=false,afterInstall=false}={}){
+  if(window.JP_BIOMETRIA?.platformSupport()===false){showBiometricPlatform();return;}
   if(biometricBusy)return;
   const generation=biometricGeneration,session=sessionGeneration,controller=new AbortController();biometricAbort=controller;
   setBiometricControls(true);setStatusBadge('bioStatusBadge','Verificando','loading');
@@ -852,6 +950,7 @@ async function testBiometriaLocal({automatic=false,started=false,afterInstall=fa
 }
 function openBiometricCapture(fichaId=''){
   if(fichaId){imprimirFicha(fichaId);return;}
+  if(window.JP_BIOMETRIA?.platformSupport()===false){activateScreen('biometria');showBiometricPlatform();return;}
   if(biometricBusy)return;
   let ficha=null;
   if(fichaId){
@@ -880,18 +979,23 @@ async function captureBiometricImage(){
   clearBiometricImage();context.fingerCode=fingerCode;
   const controller=new AbortController();biometricAbort=controller;setBiometricControls(true);
   setText('bioCaptureButton','Capturando...');biometricMessage('warn','Mantenha o dedo selecionado no leitor quando a luz acender. Feche o diagnóstico NITGEN se ele estiver aberto.');
+  const startedAt=performance.now();
   try{
-    const client=getBiometricClient(),status=await client.discover({signal:controller.signal});
+    const client=getBiometricClient(),status=await client.discover({signal:controller.signal,reuseRecent:true});
     if(!biometricContextCurrent(context,generation))return;showBiometricStatus(status);
     if(!status.ready)throw window.JP_BIOMETRIA.unavailableError(status);
+    const readyAt=performance.now();
     const response=await client.capture({fingerCode,purpose:context.fichaId?'signature':'test',signal:controller.signal});
     if(!biometricContextCurrent(context,generation))return;
+    const capturedAt=performance.now();
     const image=await window.JP_BIOMETRIA.prepareCaptureImage(response,{signal:controller.signal});
     if(!biometricContextCurrent(context,generation))return;
     context.image=image;
     const preview=$('bioCaptureImage');preview.src=image;preview.classList.remove('hidden');$('bioCapturePlaceholder').classList.add('hidden');
     $('bioRegisterButton').classList.toggle('hidden',!context.fichaId);
-    biometricMessage('success',context.fichaId?'Captura recebida. Confira o trabalhador e a ficha acima; depois clique em Registrar captura na ficha.':'Captura de teste recebida. A imagem será descartada ao fechar; nenhum cadastro ou ficha foi alterado.');
+    const completedAt=performance.now(),temposMs={conexao:Math.round(readyAt-startedAt),capturaLocal:Math.round(capturedAt-readyAt),preparacaoImagem:Math.round(completedAt-capturedAt),total:Math.round(completedAt-startedAt)};
+    setText('bioOutput',JSON.stringify({agente:status.service,versao:status.version,porta:status.port,resultado:'CAPTURA_RECEBIDA',temposMs},null,2));
+    biometricMessage('success',(context.fichaId?'Captura recebida. Confira o trabalhador e a ficha acima; depois clique em Registrar captura na ficha.':'Captura de teste recebida. A imagem será descartada ao fechar; nenhum cadastro ou ficha foi alterado.')+' Tempo total: '+(temposMs.total/1000).toLocaleString('pt-BR',{minimumFractionDigits:1,maximumFractionDigits:1})+' s.');
   }catch(error){if(!biometricContextCurrent(context,generation)||error.code==='BIO_CANCELLED')return;biometricMessage('error',showBiometricFailure(error,'captura'));}
   finally{if(biometricContextCurrent(context,generation)){biometricAbort=null;setBiometricControls(false);setText('bioCaptureButton','Capturar novamente');setText('bioCheckedAt','Última verificação: '+new Date().toLocaleString('pt-BR'));}}
 }
@@ -1001,7 +1105,11 @@ async function changeActiveCompany(id){
   clearEntregaDraft();
   ["trabalhadorForm","entregaForm"].forEach(id=>{$(id).reset();const button=$(id).querySelector('button[type="submit"]');if(button)button.disabled=false;});if($("trabalhadorSearch"))$("trabalhadorSearch").value="";
   saveActiveCompany(id);cache.trabalhadores=[];cache.fichas=[];$("trabalhadoresList").textContent="Carregando...";$("fichasList").textContent="Carregando...";$("dashboardFichas").textContent="";renderEntregaOptions();
-  await refreshAllSafe();
+  renderEmpresas();
+  try{await refreshCompanyData();}catch(error){handleAppError(error);}
+  if(document.querySelector("#screen-entrega.active,#screen-rapida.active"))window.JP_UNIDADES?.load();
+  if(document.querySelector("#screen-rapida.active"))loadQuickDelivery();
+  if(document.querySelector("#screen-relatorios.active"))openReports();
   if(document.querySelector("#screen-jpged.active"))loadJpged();
 }
 $("empresaAtivaSelect").addEventListener("change",event=>changeActiveCompany(event.target.value));
@@ -1067,12 +1175,12 @@ async function submitCadastro(event, path, empresaRequired=false) {
       if(body.tipo==="sem_ca"){body.ca="";body.validade="";body.situacao="Sem CA";}
     }
     const result=ensureSuccess(await api(path,{method:"POST",body:JSON.stringify(body)}),"Não foi possível salvar o cadastro.");
-    form.reset();if(path==="/api/epis")updateEquipmentKind();
+    form.reset();if(path==="/api/epis"){updateEquipmentKind();if(result.body?.item?.origemCadastro==='relatorio_ca')cache.epis.push(result.body.item);}
     if(path==="/api/trabalhadores"&&!isMaster()){cancelWorkerEdit();workerListPage=1;$("trabalhadorSearch").value="";$("workerStatusFilter").value="todos";}
     await refreshAll();
     if(generation!==sessionGeneration||(empresaRequired&&company!==companyGeneration))return;
     if(path==="/api/trabalhadores"&&!isMaster()){$("appMessage").className="message success";$("appMessage").textContent="Colaborador cadastrado na sua empresa.";}
-    if(path==="/api/epis"){ $("appMessage").className="message success";$("appMessage").textContent=result.body?.reutilizado?"O equipamento já estava no catálogo compartilhado e está disponível para uso.":"Equipamento incluído no catálogo compartilhado de todas as empresas.";}
+    if(path==="/api/epis"){ $("appMessage").className="message success";$("appMessage").textContent=result.body?.reutilizado?"EPI já cadastrado":"Equipamento incluído no catálogo compartilhado de todas as empresas.";}
   }catch(error){if(generation===sessionGeneration&&(!empresaRequired||company===companyGeneration))handleAppError(error);}finally{if(generation===sessionGeneration&&(!empresaRequired||company===companyGeneration))button.disabled=false;}
 }
 $("empresaForm").addEventListener("submit",submitCompany);
@@ -1102,11 +1210,12 @@ $("workerStatusFilter").addEventListener("change",()=>{workerListPage=1;renderTr
 $("workerPagePrevious").addEventListener("click",()=>{workerListPage--;renderTrabalhadores();});
 $("workerPageNext").addEventListener("click",()=>{workerListPage++;renderTrabalhadores();});
 $("entregaTipo").addEventListener("change",()=>{renderEntregaOptions(true);setText("movementHelp",$("entregaTipo").value==='Devolução'?"Preenche somente a data de devolução deste item.":"Preenche a data de entrega deste item.");});
+$("entregaEpi").addEventListener("change",updateDeliveryClassification);
 $("entregaAddItem").addEventListener("click",addEntregaItem);
 $("entregaClearItems").addEventListener("click",()=>{if(!entregaSaving){clearEntregaDraft();renderEntregaOptions();}});
 $("entregaTrabalhador").addEventListener("change",()=>{if(!entregaSaving)clearEntregaDraft();});
 $("entregaItemsList").addEventListener("click",event=>{const button=event.target.closest('[data-remove-delivery]');if(!button||entregaSaving)return;const index=Number(button.dataset.removeDelivery);if(!Number.isInteger(index)||index<0||index>=entregaItems.length)return;entregaItems.splice(index,1);if(!entregaItems.length)clearEntregaDraft();renderEntregaOptions(true);});
-$("epiSearch").addEventListener("input",renderEpis);
+$("epiSearch").addEventListener("keydown",event=>{if(event.key==='Enter'){event.preventDefault();openEquipmentCatalog();}});
 ["epiComCa","epiSemCa"].forEach(id=>$(id).addEventListener("change",updateEquipmentKind));
 $("entregaForm").addEventListener("submit",async event=>{
   event.preventDefault();
@@ -1125,26 +1234,29 @@ $("entregaForm").addEventListener("submit",async event=>{
     entregaSaving=true;renderEntregaDraft();
     const payload={
       empresaId:activeEmpresaId,trabalhadorId:trabalhador.id,
+      ...window.JP_UNIDADES?.read("delivery"),
       trabalhadorNome:trabalhador.nomeCompleto||trabalhador.nome||trabalhador.name,
-      data:new Date().toLocaleDateString("pt-BR"),
-      ...window.JP_FICHA.createSnapshot(empresa,trabalhador),
-      itens:itens.map(({epiId,quantidade,tipoMovimentacao})=>({epiId,quantidade,tipoMovimentacao}))
+      data:new Date().toLocaleDateString("pt-BR",{timeZone:"America/Campo_Grande"}),
+      orientacao:typeof readEpiOrientation==="function"?readEpiOrientation("delivery"):{confirmada:false},
+      ...window.JP_FICHA.createSnapshot(empresa,trabalhador,itens),
+      itens:itens.map(({epiId,quantidade,tipoMovimentacao,enquadramento})=>({epiId,quantidade,tipoMovimentacao,enquadramento}))
     };
     const created=ensureSuccess(await api("/api/fichas",{method:"POST",body:JSON.stringify(payload)}),"Não foi possível gerar a ficha de EPI.");
+    if(generation===sessionGeneration&&company===companyGeneration)window.JP_OCORRENCIAS?.linkReplacement(created.body.item);
     clearEntregaDraft();entregaSaving=true;renderEntregaDraft();$("entregaEpi").value="";$("entregaQuantidade").value="1";
-    await refreshAll(created.body?.item?.id);if(generation!==sessionGeneration||company!==companyGeneration)return;goScreen("fichas");
+    await refreshAll();if(generation!==sessionGeneration||company!==companyGeneration)return;goScreen("fichas");
   }catch(error){if(generation===sessionGeneration&&company===companyGeneration)handleAppError(error);}finally{if(generation===sessionGeneration&&company===companyGeneration){button.disabled=false;entregaSaving=false;renderEntregaDraft();}}
 });
 $("logoutButton").addEventListener("click",()=>{sessionStorage.removeItem(tokenKey);showLogin(true)});$("refreshButton").addEventListener("click",()=>refreshAllSafe());
 document.querySelectorAll(".nav button").forEach(btn=>btn.addEventListener("click",()=>activateScreen(btn.dataset.screen)));
-$("menuToggle")?.addEventListener("click",()=>setSidebarOpen(!$("appShell").classList.contains("sidebar-open"),true));
+$("menuToggle")?.addEventListener("click",toggleSidebar);
 $("sidebarClose")?.addEventListener("click",()=>setSidebarOpen(false,true));
 $("sidebarBackdrop")?.addEventListener("click",()=>setSidebarOpen(false,true));
 document.addEventListener("keydown",event=>{
   if(!$("appShell").classList.contains("sidebar-open"))return;
   if(event.key==="Escape"){event.preventDefault();setSidebarOpen(false,true);return;}
   if(event.key==="Tab"){
-    const controls=Array.from($("primarySidebar").querySelectorAll('button:not([disabled]),a[href],select:not([disabled]),input:not([disabled])'));
+    const controls=Array.from($("primarySidebar").querySelectorAll('button:not([disabled]),a[href],select:not([disabled]),input:not([disabled])')).filter(node=>node.getClientRects().length>0);
     const first=controls[0],last=controls[controls.length-1];
     if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
     else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
@@ -1153,7 +1265,9 @@ document.addEventListener("keydown",event=>{
 if(navigationMedia?.addEventListener)navigationMedia.addEventListener("change",()=>setSidebarOpen(false));
 setSidebarOpen(false);
 renderRoleAccess();updateEquipmentKind();
-const remembered=localStorage.getItem(rememberedUserKey);if(remembered){$("username").value=remembered;$("rememberUser").checked=true}if(getAuth())showApp();
+const remembered=localStorage.getItem(rememberedUserKey);if(remembered){$("username").value=remembered;$("rememberUser").checked=true}
+// Start a restored session only after the ordered deferred scripts are ready.
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",()=>{if(getAuth())showApp();},{once:true});else if(getAuth())showApp();
 
 $("bioFingerSelect").addEventListener("change",()=>{if(biometricCapture&&!biometricBusy&&!biometricCapture.confirmationStarted){clearBiometricImage();biometricCapture.fingerCode=$("bioFingerSelect").value;setBiometricControls(false);}});
 window.addEventListener("pagehide",()=>resetBiometricCapture(true));
@@ -1163,10 +1277,22 @@ function stopInstallationWatch(){
   installationWatchEpoch++;clearTimeout(installationWatchTimer);installationWatchTimer=null;
   sessionStorage.removeItem(installationWatchKey);
 }
+// The update threshold is independent of USB readiness and capture compatibility.
+function compareBiometricVersion(version){
+  if(typeof version!=='string'||version.length>56)return null;
+  const match=/^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})(?:\.(0|[1-9]\d{0,2}))?(?:([-+])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?$/.exec(version);
+  if(!match)return null;
+  const minimum=minimumBiometricVersion.split('.').map(Number);
+  for(let i=0;i<3;i++){
+    const difference=Number(match[i+1])-minimum[i];
+    if(difference!==0)return Math.sign(difference);
+  }
+  if(Number(match[4])>0)return 1;
+  return match[5]==='-'?-1:0;
+}
 function installedVersionReady(status){
-  const parts=String(status?.version||'').split('.').map(Number);
-  const recent=parts[0]>12||(parts[0]===12&&(parts[1]>9||(parts[1]===9&&parts[2]>=4)));
-  return recent&&status?.ready&&status?.verificationAvailable;
+  const comparison=compareBiometricVersion(status?.version);
+  return comparison!==null&&comparison>=0&&status.ready===true&&status.verificationAvailable===true;
 }
 async function resumeInstallationWatch(){
   clearTimeout(installationWatchTimer);installationWatchTimer=null;
@@ -1188,7 +1314,7 @@ async function resumeInstallationWatch(){
     if(epoch===installationWatchEpoch&&session===sessionGeneration&&sessionStorage.getItem(installationWatchKey))installationWatchTimer=setTimeout(resumeInstallationWatch,5000);
   }
 }
-$('bioRepairLink')?.addEventListener('click',()=>{
+for(const id of ['bioRepairLink','downloadBiometriaLink'])$(id)?.addEventListener('click',()=>{
   sessionStorage.setItem(installationWatchKey,String(Date.now()+15*60*1000));
   clearTimeout(installationWatchTimer);installationWatchTimer=setTimeout(resumeInstallationWatch,5000);
 });

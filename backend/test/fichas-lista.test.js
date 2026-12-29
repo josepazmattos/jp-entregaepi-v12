@@ -129,9 +129,11 @@ test('digital em ficha da versão anterior exige aceite explícito e protege ori
   const worker = { id: 'w', empresaId: 'A', biometrias: { R_INDEX: { id: 'bio' } } };
   const ficha = { id:'f', empresaId:'A', trabalhadorId:worker.id, status:'pendente', orientacao:'retrato',
     kitSnapshot:{ id: 'kit-A' }, modeloFicha:{ termoAssinatura:TERMO_ASSINATURA, termoAssinaturaId:TERMO_ASSINATURA_ID } };
+  const { generateKeyPairSync } = await import('node:crypto');
+  const publicKey = generateKeyPairSync('ec', {namedCurve:'prime256v1'}).publicKey.export({type:'spki',format:'der'}).toString('base64');
   let saved = null;
   const biometrics = createBiometricsService({
-    get: async () => ({ id:'bio', template:'simulado', publicKey:'simulada' }),
+    get: async () => ({ id:'bio', template:'simulado', publicKey }),
     create: async (entity,data) => (saved = { ...data, id: 'desafio' })
   });
   const request = { worker, ficha, fingerCode:'R_INDEX', kind:'verify', actor:'sintetico' };

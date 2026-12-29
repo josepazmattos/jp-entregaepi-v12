@@ -1,3 +1,4 @@
+import { reportCatalog } from './services/epi-report.js';
 import express from 'express';
 import cors from 'cors';
 import empresasRoutes from './routes/empresas.routes.js';
@@ -7,14 +8,18 @@ import fichasRoutes from './routes/fichas.routes.js';
 import caepiRoutes from './routes/caepi.routes.js';
 import auditoriaRoutes from './routes/auditoria.routes.js';
 import loginRoutes from './routes/login.routes.js';
+import kitsRoutes from './routes/kits.routes.js';
+import reportsRoutes from './routes/relatorios.routes.js';
+import occurrencesRoutes from './routes/ocorrencias.routes.js';
 import jpgedRoutes from './routes/jpged.routes.js';
-import { createMfaGuard } from './middleware/mfa.js';
-import { createMfaHandlers } from './routes/mfa.routes.js';
+import facialControlRoutes from './routes/facial-control.routes.js';
 import { requireAuth } from './middleware/auth.js';
 import { probeStorage } from './db/store.js';
 import * as storage from './db/store.js';
 import { companyActive } from './middleware/company-active.js';
 import { caepiStatus } from './services/caepi.service.js';
+import { createMfaGuard } from './middleware/mfa.js';
+import { createMfaHandlers } from './routes/mfa.routes.js';
 
 const app = express();
 
@@ -29,11 +34,12 @@ app.get('/health', async (req, res) => {
   res.status(storage.ready ? 200 : 503).json({
     ok: storage.ready,
     service: 'JP EntregaEPI V12 API',
-    version: process.env.APP_VERSION || '12.10.0',
+    version: process.env.APP_VERSION || '12.12.7',
     buildSha: process.env.BUILD_SHA || null,
     mode: storage.mode,
     durable: storage.durable,
     storageReady: storage.ready,
+    catalogoDisponivel: process.env.EPI_REPORT_REQUIRED === 'true' && reportCatalog.summary([]).available === true,
     caepi: caepiStatus()
   });
 });
@@ -47,9 +53,13 @@ app.use('/api', requireAuth, createMfaGuard(), companyActive(storage));
 app.use('/api/empresas', empresasRoutes);
 app.use('/api/trabalhadores', trabalhadoresRoutes);
 app.use('/api/epis', episRoutes);
+app.use('/api/fichas', occurrencesRoutes);
 app.use('/api/fichas', fichasRoutes);
 app.use('/api/auditoria', auditoriaRoutes);
 app.use('/api/jpged', jpgedRoutes);
+app.use('/api/sistema/facial',facialControlRoutes);
+app.use('/api/kits',kitsRoutes);
+app.use('/api/relatorios',reportsRoutes);
 
 app.use((req, res) => res.status(404).json({ ok: false, error: 'Rota não encontrada', path: req.path }));
 

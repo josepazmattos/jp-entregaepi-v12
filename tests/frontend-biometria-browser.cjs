@@ -14,7 +14,7 @@ module.exports=async function runBiometricBrowser({browser,origin,output}){
   const encode=object=>Buffer.from(JSON.stringify(object)).toString('base64url');
   const token=`${encode({alg:'RS256'})}.${encode({sub:'BIO-USUARIO-SINTETICO','cognito:groups':['MASTER'],exp:4102444800})}.TOKEN-SINTETICO`;
   let statusMode='ready',captureMode='ready',releaseCapture=null,commitCount=0,loseFirstReply=true;
-  const context=await browser.newContext({viewport:{width:1366,height:900},locale:'pt-BR'});
+  const context=await browser.newContext({userAgent:'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36',viewport:{width:1366,height:900},locale:'pt-BR'});
   await context.addInitScript(()=>Object.defineProperty(navigator.permissions,'query',{value:async()=>({state:'prompt'})}));
   const page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));
   const passed=message=>{checks.push(message);console.log('PASSOU: '+message);};
@@ -22,7 +22,8 @@ module.exports=async function runBiometricBrowser({browser,origin,output}){
   await context.route(url=>url.origin!==origin,async route=>{
     const request=route.request(),url=new URL(request.url());
     const json=(body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
-    if(url.pathname==='/api/jpged/certificado')return json({ok:true,certificate:null});
+    if(url.pathname==='/api/sistema/facial')return json({ok:true,active:false,config:{enabled:false},infrastructureReady:false,privacy:{ready:false}});
+      if(url.pathname==='/api/jpged/certificado')return json({ok:true,certificate:null});
     if(url.hostname==='127.0.0.1'&&Number(url.port)>=8789&&Number(url.port)<=8799){
       assert.equal(request.headers().authorization,undefined);assert.equal(request.headers()['x-empresa-id'],undefined);
       requests.push({port:Number(url.port),path:url.pathname,query:Object.fromEntries(url.searchParams)});
@@ -30,7 +31,7 @@ module.exports=async function runBiometricBrowser({browser,origin,output}){
         if(statusMode==='wrong')return json({ok:true,service:'SERVICO-SINTETICO-DIFERENTE',template:'TEMPLATE-SINTETICO-PRIVADO',image:pixel});
         if(statusMode==='alternative'&&url.port!=='8790')return route.abort();
         if(statusMode!=='alternative'&&url.port!=='8789')return route.abort();
-        return json({ok:statusMode!=='missing',service:'JP Biometria Local Java',version:'12.10.0',capabilities:{capture:true,captureMethod:'POST',capturePath:'/api/capture'},sdk:true,reader:statusMode!=='missing',deviceCount:statusMode==='missing'?0:1,deviceName:'NITGEN HFDU06',log:'NAO-EXIBIR-LOG'});
+        return json({ok:statusMode!=='missing',service:'JP Biometria Local Java',version:'12.10.1',capabilities:{capture:true,captureMethod:'POST',capturePath:'/api/capture'},sdk:true,reader:statusMode!=='missing',deviceCount:statusMode==='missing'?0:1,deviceName:'NITGEN HFDU06',log:'NAO-EXIBIR-LOG'});
       }
       if(url.pathname==='/api/capture'||url.pathname==='/capture'){
         assert.equal(request.method(),'POST');assert.match(request.headers()['content-type'],/^text\/plain/);const command=request.postDataJSON();assert.equal(command.requireTemplate,false);assert.equal(command.requireRealImage,true);assert.equal(command.workerId,undefined);
@@ -41,7 +42,6 @@ module.exports=async function runBiometricBrowser({browser,origin,output}){
       }
       throw new Error('Rota local não prevista: '+url.pathname);
     }
-    if(url.pathname==='/api/seguranca/status')return json({ok:true,verified:true,enrolled:true});
     if(url.pathname==='/auth/resolver')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,username:request.postDataJSON().login})});
     if(url.hostname.startsWith('cognito-idp.'))return json({AuthenticationResult:{IdToken:token,AccessToken:'ACCESS-SINTETICO',ExpiresIn:3600}});
     if(!url.hostname.endsWith('.execute-api.sa-east-1.amazonaws.com'))throw new Error('Conexão externa não prevista no teste biométrico');
@@ -50,6 +50,9 @@ module.exports=async function runBiometricBrowser({browser,origin,output}){
     if(request.method()==='GET'){
       if(url.pathname==='/health')return json({ok:true,durable:true,storageReady:true});
       if(url.pathname==='/api/caepi/365')return json({ok:true,item:{found:true,officialSnapshot:true,downloadedAt:'2026-10-06T16:00:00Z'}});
+      if(url.pathname==='/api/seguranca/status')return json({ok:true,enrolled:true,verified:true});
+      if(url.pathname==='/api/sistema/facial')return json({ok:true,active:false,config:{enabled:false},infrastructureReady:false,privacy:{ready:false}});
+      if(url.pathname==='/api/jpged/certificado')return json({ok:true,certificate:null,isolated:true});
       if(url.pathname==='/api/empresas')return json({ok:true,items:companies});
       if(url.pathname==='/api/trabalhadores')return json({ok:true,items:workers.filter(worker=>worker.empresaId===company)});
       if(url.pathname==='/api/epis')return json({ok:true,items:[equipment]});
@@ -66,7 +69,7 @@ module.exports=async function runBiometricBrowser({browser,origin,output}){
     throw new Error('Rota de API não prevista no teste biométrico: '+url.pathname);
   });
   async function login(){await page.locator('#username').fill('BIO-USUARIO-SINTETICO');await page.locator('#password').fill('SENHA-SINTETICA');await page.locator('#loginButton').click();await page.waitForFunction(()=>document.getElementById('metricEmpresas').textContent==='2');}
-  async function navigate(screen){if(await page.locator('#menuToggle').isVisible())await page.locator('#menuToggle').click();await page.locator(`.nav [data-screen="${screen}"]`).click();}
+  async function navigate(screen){if(page.viewportSize().width<=1024)await page.locator('#menuToggle').click();await page.locator(`.nav [data-screen="${screen}"]`).click();}
   async function captured(){await page.locator('#bioCaptureImage').waitFor({state:'visible'});assert.equal(await page.locator('#bioCaptureImage').evaluate(image=>image.complete&&image.naturalWidth>0),true);}
   async function discarded(){await page.locator('#bioCapturePanel').waitFor({state:'hidden'});assert.equal(await page.locator('#bioCaptureImage').getAttribute('src'),null);await noStoredBiometrics();}
   async function startHeld(fichaId){captureMode='hold';releaseCapture=null;await navigate('biometria');await page.locator('#bioOpenTestButton').click();await page.locator('#bioCaptureButton').click();for(let attempt=0;!releaseCapture&&attempt<100;attempt++)await new Promise(resolve=>setTimeout(resolve,20));assert.ok(releaseCapture,'o pedido de captura chegou ao agente sintético');}
