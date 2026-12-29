@@ -127,7 +127,7 @@ export function createGedRouter({
   const recent=req=>{const age=Date.now()/1000-req.auth.authTime;if(!Number.isFinite(age)||age < -60||age>600)throw httpError(401,'Para alterar o certificado, saia e entre novamente na conta.','CERTIFICADO_REAUTENTICAR');};
   router.get('/v10/destino',requireMaster,async(req,res)=>ok(res,await v10.status(req.gedCompany)));
   router.get('/v10/destinos',requireMaster,async(req,res)=>ok(res,await v10.search(req.gedCompany,req.query.q||'')));
-  router.get('/documentos',async(req,res)=>ok(res,await service.documents(company(req),req.query.cursor||'',req.query.q||'')));
+  router.get('/documentos',async(req,res)=>ok(res,await service.documents(company(req),req.query.cursor||'',req.query.q||'',{includeCancelled:req.query.historico==='1'})));
   // No local write or signing handler is mounted if either isolated service is configured.
   if (isolated) {
     registerIsolatedRoutes(router, { signer, admin, invoke, enqueue, recent });

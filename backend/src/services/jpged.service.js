@@ -15,6 +15,24 @@ import { FACIAL_METHOD, verifyFacialProof } from './facial-proof.js';
 const error=(status,message,code)=>{throw httpError(status,message,code);};
 const seconds=()=>Math.floor(Date.now()/1000);
 const cmsBytes=value=>{if(typeof value!=='string'||value.length>45000||!/^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value))error(400,'Assinatura digital inválida.','JPGED_CMS');return Buffer.from(value,'base64');};
+// A API não repassa texto, documentos pessoais ou caminhos recebidos da integração.
+const syncReasons=new Map([
+  ['V10_EMPRESA_DIVERGENTE','Empresa divergente na V10.'],
+  ['V10_EMPRESA_NAO_ENCONTRADA','Empresa não encontrada na V10.'],
+  ['V10_CNPJ_DUPLICADO','CNPJ duplicado na V10.'],
+  ['V10_EMPRESA_AMBIGUA','Mais de uma empresa correspondente na V10.'],
+  ['V10_USUARIO_NAO_ENCONTRADO','Usuário não encontrado na V10.'],
+  ['V10_USUARIO_AMBIGUO','Mais de um usuário para o CPF na V10.'],
+  ['V10_LOGIN_INVALIDO','Login inválido na V10.'],
+  ['V10_LOGIN_AMBIGUO','Login duplicado na V10.'],
+  ['V10_CPF_INVALIDO','CPF inválido ou ausente.'],
+  ['V10_CNPJ_INVALIDO','CNPJ inválido ou ausente.'],
+  ['V10_VINCULO','Confira o vínculo com a empresa na V10.'],
+  ['V10_DESTINO_DIVERGENTE','A pasta não corresponde ao destino esperado.'],
+  ['V10_INTEGRIDADE','Não foi possível confirmar a integridade do PDF.'],
+  ['V10_DESTINO_ALTERADO','Destino alterado. Aguarde nova confirmação.'],
+  ['V10_PASTA_INVALIDA','Pasta de destino inválida na V10.']
+]);
 export function createGedService({ged,store,validate=verifyCompanyCms,buildPdf=buildSigningPdf,vault=keyVault}) {
   async function audit(company,actor,action,details={}) {return ged.put(company,'AUDIT',`${Date.now()}-${randomUUID()}`,{actor,action,at:new Date().toISOString(),...details});}
   const vaultAdmin=createVaultService({ged,vault,validate,audit,loadCompany:id=>store.get('empresa',id)});
@@ -107,20 +125,68 @@ export function createGedService({ged,store,validate=verifyCompanyCms,buildPdf=b
     return finish(company,actor,id,{cms:cms.toString('base64')},true);
   }
   async function publicCertificate(company){const cert=await certificate(company);if(!cert)return null;const {keyArn,chain,pk,sk,target,authorizationPath,configuredBy,...publicData}=cert;return {...publicData,...(cert.mode==='vault'?{vaultState:await vault.status(cert.keyArn)}:{})};}
-  async function documents(company,cursor,search='') {
+  function destinationState(receipt,company,hash,mapping) {
+    // Só o comprovante do PDF atual vale. Nunca responder com chaves, pastas ou mensagens de terceiros.
+    const pending={status:'pending'};
+    if(!hash||receipt?.pdfHash!==hash||receipt.empresaId!==company)return pending;
+    const version=Number(receipt.mappingVersion??0);
+    if(!Number.isSafeInteger(version)||version<0)return pending;
+    if(mapping||version>0){
+      const destination=Number(mapping?.destinationId);
+      // Se a consulta à V10 falhou, pode não haver ID de destino para o erro.
+      const verifyDestination=receipt.status==='synced'||receipt.v10EmpresaId!=null;
+      if(!version||version!==Number(mapping?.version)||!Number.isSafeInteger(destination)||
+         destination<1||(verifyDestination&&destination!==Number(receipt.v10EmpresaId))){
+        return {...pending,reason:syncReasons.get('V10_DESTINO_ALTERADO')};
+      }
+    }
+    if(receipt.status==='synced'){
+      const date=Date.parse(receipt.syncedAt);
+      return {status:'synced',...(Number.isFinite(date)?{syncedAt:new Date(date).toISOString()}:{})};
+    }
+    if(receipt.status==='blocked'||receipt.status==='pending'){
+      const reason=syncReasons.get(receipt.code);
+      return {status:receipt.status,...(reason?{reason}:{})};
+    }
+    return ['archived','cancelled'].includes(receipt.status)?{status:receipt.status}:pending;
+  }
+  async function documents(company,cursor,search='',{includeCancelled=false}={}) {
     if(typeof search!=='string'||search.length>300)error(400,'Pesquisa inválida.','JPGED_SEARCH');
     const fold=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-    const query=fold(search).trim();let result;
-    do{result=await ged.list(company,'DOC',cursor);cursor=result.cursor;result.items=result.items.filter(item=>!query||fold(`${item.trabalhadorNome} ${item.numero}`).includes(query));}while(query&&!result.items.length&&cursor);
-    return {...result,items:await Promise.all(result.items.map(async({path,evidencePath,pk,sk,...item})=>{
+    const query=fold(search).trim(),enabled=process.env.V10_SYNC_ENABLED==='true';
+    const mapping=enabled?await ged.get(company,'V10DEST','current'):null;
+    async function describe({path,evidencePath,pk,sk,...item}) {
+      if(item.empresaId&&item.empresaId!==company)return null;
+      const source=item.fichaId?(store.getFichaState?await store.getFichaState(item.fichaId):await store.get('ficha',item.fichaId)):null;
+      if(source&&source.empresaId!==company)return null;
+      const cancelled=Boolean(source?.canceladaEm||source?.excluidaEm||source?.status==='cancelada');
+      if(cancelled&&!includeCancelled)return null;
       const compactRevision=layouts.summary(await layouts.revision(company,item));
-      if(process.env.V10_SYNC_ENABLED!=='true')return {...item,compactRevision};
-      const sync=await ged.get(company,'SYNCV10',item.id),hash=compactRevision?.pdfHash||item.pdfHash;
-      const synced=sync?.status==='synced'&&sync.pdfHash===hash;
-      return {...item,compactRevision,v10Sync:{status:synced?'synced':'pending',
-        message:synced?'':sync?.pdfHash===hash&&sync.message?sync.message:'Envio pendente. O sistema tentará automaticamente.',
-        ...(synced?{syncedAt:sync.syncedAt}:{})}};
-    }))};
+      if(cancelled)return {...item,compactRevision,cancelled:true};
+      if(!enabled)return {...item,compactRevision};
+      if(!source){
+        const missing={status:'blocked',reason:'Ficha de origem não localizada.'};
+        return {...item,compactRevision,v10Sync:{status:'blocked',company:missing,user:missing}};
+      }
+      const hash=compactRevision?.pdfHash||item.pdfHash;
+      const [business,user]=await Promise.all(['SYNCV10','SYNCV10USER'].map(async type=>
+        destinationState(await ged.get(company,type,item.id),company,hash,mapping)));
+      const statuses=[business.status,user.status];
+      const status=statuses.every(value=>value==='synced')?'synced':statuses.includes('pending')?'pending':'blocked';
+      return {...item,compactRevision,v10Sync:{status,company:business,user}};
+    }
+    let result;
+    do{
+      result=await ged.list(company,'DOC',cursor);cursor=result.cursor;
+      const matches=result.items.filter(item=>!query||fold(String(item.trabalhadorNome)+' '+item.numero).includes(query));
+      const items=[];
+      // Limite as leituras concorrentes e pule páginas que só contenham fichas canceladas.
+      for(let i=0;i<matches.length;i+=12){
+        items.push(...(await Promise.all(matches.slice(i,i+12).map(describe))).filter(Boolean));
+      }
+      result={...result,items};
+    }while(!result.items.length&&cursor);
+    return result;
   }
   async function download(company,actor,id,{original=false}={}) {
     const item=await ged.get(company,'DOC',id);if(!item)error(404,'Documento não encontrado.','JPGED_DOCUMENTO');

@@ -116,6 +116,20 @@ export function createStore({ tableName = '', client = null, allowMemory = false
     const result = await send(new GetCommand({ TableName: tableName, Key: recordKey(entity, id), ConsistentRead: true }));
     return result.Item || null;
   }
+  // A listagem do JPGED não precisa carregar imagens e provas biométricas.
+  async function getFichaState(id) {
+    assertReady();
+    if (!id) return null;
+    const Key = recordKey('ficha', id);
+    const item = !tableName ? memory.get(Key.pk) : (await send(new GetCommand({
+      TableName: tableName, Key, ConsistentRead: true,
+      ProjectionExpression: 'empresaId, #st, canceladaEm, excluidaEm',
+      ExpressionAttributeNames: { '#st': 'status' }
+    }))).Item;
+    if (!item) return null;
+    const { empresaId, status, canceladaEm, excluidaEm } = item;
+    return { empresaId, status, canceladaEm, excluidaEm };
+  }
   async function create(entity, data = {}) {
     assertReady();
     const id = randomUUID();
@@ -350,7 +364,7 @@ export function createStore({ tableName = '', client = null, allowMemory = false
       return { ...state, ready: false };
     }
   }
-  return { status, probe, list, listForDisplay, get, create, update, remove, readScope, listWithRevision, getReceipt, transact, getCompanyRegistration, reserveCompanyRegistration, getCompanyByLogin, changeCompanyLogin };
+  return { status, probe, list, listForDisplay, get, getFichaState, create, update, remove, readScope, listWithRevision, getReceipt, transact, getCompanyRegistration, reserveCompanyRegistration, getCompanyByLogin, changeCompanyLogin };
 }
 
 const tableName = (process.env.TABLE_NAME || '').trim();
@@ -363,4 +377,4 @@ const store = createStore({
   companyIndex: process.env.LIST_COMPANY_INDEX || '',
   allowMemory: process.env.DATA_MODE === 'memory' && process.env.NODE_ENV !== 'production' && !process.env.AWS_LAMBDA_FUNCTION_NAME
 });
-export const { list, listForDisplay, create, get, update, remove, readScope, listWithRevision, getReceipt, transact, getCompanyRegistration, reserveCompanyRegistration, getCompanyByLogin, changeCompanyLogin, status: storageStatus, probe: probeStorage } = store;
+export const { list, listForDisplay, create, get, getFichaState, update, remove, readScope, listWithRevision, getReceipt, transact, getCompanyRegistration, reserveCompanyRegistration, getCompanyByLogin, changeCompanyLogin, status: storageStatus, probe: probeStorage } = store;

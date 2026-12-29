@@ -27,7 +27,7 @@ let browser;
       if(u.pathname==='/api/empresas')return answer({ok:true,items:master?[company,other]:[company]});
       if(['/api/epis','/api/trabalhadores','/api/fichas'].includes(u.pathname))return answer({ok:true,items:[]});
       if(u.pathname==='/api/jpged/certificado')return answer({ok:true,certificate:{mode:'vault',vaultState:'Enabled',subject:'SYNTHETIC',validTo:'2099-01-01'}});
-      if(u.pathname==='/api/jpged/documentos')return answer({ok:true,items:companyId==='companyA'?[{...document,compactRevision:revision,v10Sync:{status:'pending'}},legacy]:[],cursor:''});
+      if(u.pathname==='/api/jpged/documentos')return answer({ok:true,items:companyId==='companyA'?[{...document,compactRevision:revision,v10Sync:revision?{status:'pending',company:{status:'pending'},user:{status:'pending'}}:{status:'blocked',company:{status:'synced',syncedAt:'2026-10-11T10:00:00Z'},user:{status:'blocked',reason:'CPF inválido ou ausente.',message:'privado'}}},legacy,...(u.searchParams.get('historico')==='1'?[{...document,id:'cancelada',numero:'TESTE-003',cancelled:true}]:[])]:[],cursor:''});
       if(u.pathname.endsWith('/atualizar-layout')){assert.equal(companyId,'companyA');assert.deepEqual(req.postDataJSON(),{});updates++;await new Promise(r=>setTimeout(r,250));if(fail)return answer({ok:false,error:'Cofre temporariamente indisponível. O original foi preservado.'},503);revision={layoutVersion:'compact-2-orientacao',certifiedAt:'2026-10-11T12:30:00Z',pdfHash:'a'.repeat(64)};return answer({ok:true,completed:true,documentId:'doc',revision});}
       if(u.pathname.endsWith('/download')){downloads.push([u.pathname.split('/').at(-2),u.searchParams.get('versao')]);return answer({ok:true,url:'https://jpged-documentos-003020057405.s3.sa-east-1.amazonaws.com/synthetic.pdf'});}
       throw Error('Unexpected API '+u.pathname);
@@ -41,7 +41,12 @@ let browser;
     assert.equal(await page.locator('#appMessage.error').isVisible(),true);
     assert.equal(await page.locator('[data-jpged="doc"]').textContent(),'Baixar PDF original');assert.equal(await page.locator('[data-layout="doc"]').isEnabled(),true);
     await page.evaluate(()=>{jpgedCursor='synthetic-next-page';renderJpged();});
-    assert.equal(await page.locator('.jp-v10-pending').textContent(),'V10: não sincronizada');
+    assert.equal(await page.locator('.jp-v10-routes').count(),1);
+    assert.equal(await page.locator('.jp-v10-synced').textContent(),'Empresa · Enviada');
+    assert.equal(await page.locator('.jp-v10-blocked').textContent(),'Usuário · Bloqueada · CPF inválido ou ausente.');
+    assert.doesNotMatch(await page.locator('.jp-v10-routes').innerHTML(),/privado/);
+    assert.match(await page.locator('.jp-v10-synced').getAttribute('title'),/Sincronização confirmada/);
+    assert.equal(await page.locator('[data-jpged="cancelada"]').count(),0);
     fail=false;await page.locator('[data-layout="doc"]').click();
     await page.waitForSelector('[data-layout="doc"]',{state:'detached'});
     assert.equal(await page.evaluate(()=>jpgedCursor),'synthetic-next-page');assert.equal(await page.locator('#appMessage').isHidden(),true);assert.equal(await page.locator('#appMessage').textContent(),'');
@@ -49,7 +54,7 @@ let browser;
     assert.match(await updated.textContent(),/Impressão compacta certificada/);
     assert.equal(await updated.locator('[data-jpged="doc"]').textContent(),'Baixar PDF atualizado');
     assert.equal(await updated.locator('[data-layout],[data-original]').count(),0);
-    assert.equal(await updated.locator('.jp-v10-pending').count(),1);
+    assert.deepEqual(await updated.locator('.jp-v10-pending').allTextContents(),['Empresa · Pendente','Usuário · Pendente']);
     // A revisão anterior ainda permite baixar o PDF original e atualizar a impressão.
     assert.equal(await page.locator('[data-layout="anterior"]').isEnabled(),true);
     await updated.locator('[data-jpged="doc"]').click();
@@ -57,6 +62,14 @@ let browser;
     assert.deepEqual(downloads,[['doc',null],['anterior','original']]);
     assert.equal(biometricCalls,0);assert.equal(updates,2);assert.equal(await page.evaluate(()=>operationControllers.size),0);
     await page.screenshot({path:path.join(output,master?'layout-master.png':'layout-cliente.png'),fullPage:true});
+    await page.locator('#jpgedHistory').check();
+    await page.waitForSelector('[data-jpged="cancelada"]');
+    const cancelled=page.locator('.ficha-row').filter({has:page.locator('[data-jpged="cancelada"]')});
+    assert.match(await cancelled.textContent(),/Ficha cancelada · Histórico/);
+    assert.equal(await cancelled.locator('[data-layout],.jp-v10-routes').count(),0);
+    await page.locator('#jpgedHistory').uncheck();
+    await page.waitForSelector('[data-jpged="cancelada"]',{state:'detached'});
+    await page.waitForSelector('[data-jpged="doc"]');
     if(master){await page.selectOption('#empresaAtivaSelect','companyB');await page.waitForFunction(()=>document.getElementById('jpgedList').textContent.includes('Nenhum documento'));assert.equal(await page.locator('[data-jpged]').count(),0);}
     else{await page.setViewportSize({width:390,height:844});await page.evaluate(()=>setSidebarOpen(false));await page.waitForFunction(()=>document.getElementById('primarySidebar').getBoundingClientRect().right<=1);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.screenshot({path:path.join(output,'layout-cliente-mobile.png'),fullPage:true});}
     assert.deepEqual(errors,[]);await context.close();

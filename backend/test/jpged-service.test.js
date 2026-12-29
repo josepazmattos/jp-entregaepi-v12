@@ -23,3 +23,100 @@ test('reordenação de mapa pelo DynamoDB não altera empregador nem bytes autor
  await service.confirmConfiguration(company,'master',c.id,body);
  const changed=await service.configure(company,'master');await assert.rejects(service.confirmConfiguration({...company,cnpj:'98765432000198'},'master',changed.id,body),{code:'CERTIFICADO_EMPREGADOR_ALTERADO'});
 });
+
+function syncTest(t){
+  const previous=process.env.V10_SYNC_ENABLED;
+  t.after(()=>{if(previous===undefined)delete process.env.V10_SYNC_ENABLED;else process.env.V10_SYNC_ENABLED=previous;});
+  process.env.V10_SYNC_ENABLED='true';
+  const store=createStore({allowMemory:true}),ged=createGedStorage({memory:true});
+  return {store,ged,service:createGedService({ged,store})};
+}
+
+test('V10 separa empresa e usuário, sem expor recibos ou aceitar o hash da versão anterior',async t=>{
+  const {ged,store,service}=syncTest(t);
+  const ficha=await store.create('ficha',{empresaId:'A',status:'assinada'});
+  const doc=await ged.put('A','DOC',ficha.id,{fichaId:ficha.id,documentHash:'content',pdfHash:'original',path:'privado'});
+  const state=async()=>(await service.documents('A')).items[0].v10Sync;
+  const receipt={status:'synced',pdfHash:'original',mappingVersion:0,syncedAt:'2026-11-01T12:00:00Z',message:'privado',path:'privado'};
+  const synced={status:'synced',syncedAt:'2026-11-01T12:00:00.000Z'},pending={status:'pending'};
+  await ged.put('A','SYNCV10',doc.id,receipt);
+  await ged.put('B','SYNCV10USER',doc.id,receipt);
+  assert.deepEqual(await state(),{status:'pending',company:synced,user:pending});
+  await ged.put('A','SYNCV10USER',doc.id,{...receipt,status:'blocked'});
+  assert.deepEqual(await state(),{status:'blocked',company:synced,user:{status:'blocked'}});
+  assert.doesNotMatch(JSON.stringify(await service.documents('A')),/privado/);
+  await ged.put('A','SYNCV10USER',doc.id,receipt,1);
+  assert.deepEqual(await state(),{status:'synced',company:synced,user:synced});
+  await ged.put('A','LAYOUT',doc.id,{sourcePdfHash:doc.pdfHash,documentHash:doc.documentHash,layoutVersion:'compact-2-orientacao',pdfHash:'current'});
+  assert.deepEqual(await state(),{status:'pending',company:pending,user:pending});
+  await ged.put('A','SYNCV10USER',doc.id,{...receipt,pdfHash:'current'},2);
+  assert.deepEqual(await state(),{status:'pending',company:pending,user:synced});
+  process.env.V10_SYNC_ENABLED='false';
+  assert.equal(await state(),undefined);
+});
+
+test('V10 confere empresa, versão e ID do destino manual inclusive em formato de texto',async t=>{
+  const {ged,store,service}=syncTest(t);
+  const ficha=await store.create('ficha',{empresaId:'A',status:'assinada'});
+  await ged.put('A','DOC','doc',{fichaId:ficha.id,pdfHash:'current'});
+  await ged.put('A','V10DEST','current',{destinationId:31});
+  const receipt={pdfHash:'current',mappingVersion:'1',v10EmpresaId:'31',status:'synced'};
+  await ged.put('A','SYNCV10','doc',receipt);
+  await ged.put('A','SYNCV10USER','doc',{...receipt,v10EmpresaId:'32'});
+  const state=async()=>(await service.documents('A')).items[0].v10Sync;
+  const changed={status:'pending',reason:'Destino alterado. Aguarde nova confirmação.'};
+  assert.deepEqual(await state(),{status:'pending',company:{status:'synced'},user:changed});
+  await ged.put('A','V10DEST','current',{destinationId:32},1);
+  assert.deepEqual(await state(),{status:'pending',company:changed,user:changed});
+  await ged.put('A','SYNCV10','doc',{...receipt,mappingVersion:0,v10EmpresaId:32},1);
+  assert.deepEqual((await state()).company,changed);
+  await ged.put('A','SYNCV10','doc',{pdfHash:'current',mappingVersion:2,status:'blocked',code:'V10_CNPJ_INVALIDO'},2);
+  assert.deepEqual((await state()).company,{status:'blocked',reason:'CNPJ inválido ou ausente.'});
+  await ged.put('A','SYNCV10','doc',{pdfHash:'current',mappingVersion:2,status:'synced'},3);
+  assert.deepEqual((await state()).company,changed);
+  await ged.put('A','SYNCV10USER','doc',{...receipt,mappingVersion:2,v10EmpresaId:32,status:'archived'},1);
+  assert.equal((await state()).user.status,'archived');
+  const get=ged.get;
+  ged.get=async(...args)=>args[1]==='SYNCV10USER'?{...receipt,mappingVersion:2,v10EmpresaId:32,empresaId:'B'}:get(...args);
+  assert.equal((await state()).user.status,'pending');
+});
+
+test('JPGED pula páginas canceladas, mantém histórico e original, sem ler a biometria',async t=>{
+  const {ged,store,service}=syncTest(t);
+  const company='A',cancelled=await store.create('ficha',{empresaId:company,status:'cancelada',assinaturaBiometrica:{proof:'privado'}});
+  const active=await store.create('ficha',{empresaId:company,status:'assinada'});
+  const bytes=Buffer.from('PDF de auditoria');
+  const {hash}=await ged.saveBlob('privado',bytes);
+  const old=await ged.put(company,'DOC',cancelled.id,{fichaId:cancelled.id,numero:'FICHA-01',pdfHash:hash,path:'privado'});
+  const current=await ged.put(company,'DOC',active.id,{fichaId:active.id,numero:'FICHA-02',pdfHash:'current'});
+  assert.equal((await store.getFichaState(cancelled.id)).assinaturaBiometrica,undefined);
+  ged.list=async(c,type,cursor)=>cursor?{items:[current],cursor:''}:{items:[old],cursor:'next'};
+  const list=await service.documents(company,'','ficha');
+  assert.deepEqual(list.items.map(x=>x.id),[active.id]);
+  const history=await service.documents(company,'','ficha',{includeCancelled:true});
+  assert.equal(history.cursor,'next');assert.equal(history.items[0].cancelled,true);
+  assert.equal(history.items[0].v10Sync,undefined);
+  assert.doesNotMatch(JSON.stringify(history),/privado/);
+  assert.deepEqual(await ged.readBlob((await ged.get(company,'DOC',old.id)).path),bytes);
+  await assert.rejects(service.download('B','actor',old.id),{code:'JPGED_DOCUMENTO'});
+});
+
+test('V10 informa apenas motivos conhecidos, sem propagar mensagens, e bloqueia ficha de origem ausente',async t=>{
+  const {ged,store,service}=syncTest(t);
+  const ficha=await store.create('ficha',{empresaId:'A',status:'assinada'});
+  await ged.put('A','DOC',ficha.id,{fichaId:ficha.id,pdfHash:'current'});
+  const state=async()=>(await service.documents('A')).items[0].v10Sync;
+  const base={pdfHash:'current',mappingVersion:0,message:'privado',reason:'privado'};
+  await ged.put('A','SYNCV10',ficha.id,{...base,status:'pending',code:'V10_EMPRESA_NAO_ENCONTRADA'});
+  await ged.put('A','SYNCV10USER',ficha.id,{...base,status:'blocked',code:'V10_CPF_INVALIDO'});
+  assert.deepEqual(await state(),{status:'pending',company:{status:'pending',reason:'Empresa não encontrada na V10.'},user:{status:'blocked',reason:'CPF inválido ou ausente.'}});
+  await ged.put('A','SYNCV10USER',ficha.id,{...base,status:'blocked',code:'privado'},1);
+  assert.deepEqual((await state()).user,{status:'blocked'});
+  for(const [key,version] of [['SYNCV10',1],['SYNCV10USER',2]]){
+    await ged.put('A',key,ficha.id,{...base,status:'synced',code:'V10_CPF_INVALIDO'},version);
+  }
+  assert.deepEqual(await state(),{status:'synced',company:{status:'synced'},user:{status:'synced'}});
+  await store.remove('ficha',ficha.id);
+  const missing={status:'blocked',reason:'Ficha de origem não localizada.'};
+  assert.deepEqual(await state(),{status:'blocked',company:missing,user:missing});
+});

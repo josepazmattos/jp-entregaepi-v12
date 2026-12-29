@@ -16,6 +16,7 @@ function certificateIndicator(label,state,detail=''){
 function resetJpged(){
   clearTimeout(jpgedSearchTimer);clearTimeout(jpgedSyncTimer);jpgedRequestCursor='';
   if($('jpgedSearch'))$('jpgedSearch').value='';
+  if($('jpgedHistory'))$('jpgedHistory').checked=false;
   resetV10Destination();if(typeof certificateCleanup==='function')certificateCleanup();
   jpgedItems=[];jpgedCursor='';jpgedGeneration++;certificateGeneration++;certificateSnapshot=null;
   certificateIndicator('Não verificado','idle');
@@ -171,22 +172,43 @@ async function loadJpged(next=false,refresh=false){
   if(!activeEmpresaId){setText('jpgedList','Selecione uma empresa no topo da página.');return;}
   const requestCursor=refresh?jpgedRequestCursor:next?jpgedCursor:'';jpgedRequestCursor=requestCursor;
   if(!next&&!refresh){jpgedItems=[];jpgedCursor='';}if(!refresh)setText('jpgedList','Consultando documentos...');
-  try{const r=ensureSuccess(await api('/api/jpged/documentos?'+new URLSearchParams({q:$('jpgedSearch')?.value||'',...(requestCursor?{cursor:requestCursor}:{})})));assertOperationContext(context);if(generation!==jpgedGeneration)return;jpgedItems=r.body.items||[];jpgedCursor=r.body.cursor||'';renderJpged();
-    if(jpgedItems.some(item=>item.v10Sync?.status==='pending'))jpgedSyncTimer=setTimeout(()=>{if(generation===jpgedGeneration&&document.visibilityState==='visible'&&$('screen-jpged')?.classList.contains('active'))loadJpged(false,true);},30000);}
+  try{const r=ensureSuccess(await api('/api/jpged/documentos?'+new URLSearchParams({q:$('jpgedSearch')?.value||'',...($('jpgedHistory')?.checked?{historico:'1'}:{}),...(requestCursor?{cursor:requestCursor}:{})})));assertOperationContext(context);if(generation!==jpgedGeneration)return;jpgedItems=r.body.items||[];jpgedCursor=r.body.cursor||'';renderJpged();
+    scheduleJpgedRefresh(generation);}
   catch(error){try{assertOperationContext(context);if(generation===jpgedGeneration&&!refresh)setText('jpgedList',error.message);}catch{}}
+}
+function scheduleJpgedRefresh(generation){
+  clearTimeout(jpgedSyncTimer);
+  if(!jpgedItems.some(item=>item.v10Sync?.status==='pending'))return;
+  jpgedSyncTimer=setTimeout(()=>{
+    if(generation!==jpgedGeneration||!$('screen-jpged')?.classList.contains('active'))return;
+    if(document.visibilityState==='visible')loadJpged(false,true);
+    else scheduleJpgedRefresh(generation);
+  },30000);
+}
+function renderJpgedSync(row,sync){
+  if(!row||!sync)return;
+  const group=document.createElement('div');group.className='jp-v10-routes';group.textContent='V10';
+  const labels={synced:'Enviada',blocked:'Bloqueada',archived:'Arquivada',cancelled:'Cancelada',pending:'Pendente'};
+  for(const [key,name] of [['company','Empresa'],['user','Usuário']]){
+    const receipt=sync[key],status=Object.hasOwn(labels,receipt?.status)?receipt.status:'pending';
+    const tag=document.createElement('span');tag.className='jp-v10-'+status;
+    tag.textContent=name+' · '+labels[status];
+    if(status==='synced'&&receipt.syncedAt)tag.title='Sincronização confirmada em '+new Date(receipt.syncedAt).toLocaleString('pt-BR');
+    if(status==='pending')tag.title='Aguardando confirmação de envio desta versão.';
+    if(status==='blocked')tag.title=key==='company'?'Confira o vínculo da empresa na V10.':'Confira o cadastro do trabalhador na V10.';
+    if((status==='blocked'||status==='pending')&&receipt?.reason){
+      tag.textContent+=' · '+receipt.reason;
+      tag.removeAttribute('title');
+    }
+    if(tag.title){tag.tabIndex=0;tag.setAttribute('aria-label',tag.textContent+'. '+tag.title);}
+    group.append(tag);
+  }
+  row.firstElementChild.append(group);
 }
 function renderJpged(){
   const search=normalizeSearch($('jpgedSearch')?.value||''),rows=jpgedItems.filter(x=>!search||normalizeSearch(`${x.trabalhadorNome} ${x.numero}`).includes(search));
-  $('jpgedList').innerHTML=rows.length?rows.map(x=>`<div class="ficha-row"><div><strong>${escapeHtml(x.trabalhadorNome)}</strong><small>${escapeHtml(x.numero)} · ${escapeHtml(x.tipo)} · ${escapeHtml(x.data)}</small><small>Original certificado em ${escapeHtml(new Date(x.certifiedAt).toLocaleString('pt-BR'))}</small>${x.compactRevision?`<small>Impressão compacta certificada em ${escapeHtml(new Date(x.compactRevision.certifiedAt).toLocaleString('pt-BR'))}</small>`:''}</div><div class="item-actions"><span class="ficha-state signed">Biometria confirmada · Documento certificado</span><button class="btn btn-secondary" type="button" data-jpged="${escapeHtml(x.id)}">${x.compactRevision?'Baixar PDF atualizado':'Baixar PDF original'}</button>${x.compactRevision && x.compactRevision.layoutVersion!=='compact-2-orientacao'?`<button class="btn btn-secondary" type="button" data-jpged="${escapeHtml(x.id)}" data-original="true">Original anterior</button>`:''}${(x.compactRevision?.layoutVersion||x.layoutVersion)==='compact-2-orientacao'?'':`<button class="btn btn-primary" type="button" data-layout="${escapeHtml(x.id)}">Atualizar impressão</button>`}</div></div>`).join(''):'Nenhum documento certificado encontrado nesta página.';
-  rows.forEach((item,index)=>{
-    if(item.v10Sync?.status!=='pending')return;
-    const actions=$('jpgedList').children[index]?.querySelector('.item-actions');if(!actions)return;
-    const indicator=document.createElement('span');indicator.className='ficha-state jp-v10-pending';
-    indicator.textContent='V10: não sincronizada';indicator.tabIndex=0;
-    indicator.title=item.v10Sync.message||'Envio pendente. O sistema tentará novamente automaticamente.';
-    indicator.setAttribute('aria-label',indicator.textContent+'. '+indicator.title);
-    actions.prepend(indicator);
-  });
+  $('jpgedList').innerHTML=rows.length?rows.map(x=>`<div class="ficha-row"><div><strong>${escapeHtml(x.trabalhadorNome)}</strong><small>${escapeHtml(x.numero)} · ${escapeHtml(x.tipo)} · ${escapeHtml(x.data)}</small><small>Original certificado em ${escapeHtml(new Date(x.certifiedAt).toLocaleString('pt-BR'))}</small>${x.compactRevision?`<small>Impressão compacta certificada em ${escapeHtml(new Date(x.compactRevision.certifiedAt).toLocaleString('pt-BR'))}</small>`:''}</div><div class="item-actions"><span class="ficha-state ${x.cancelled?'':'signed'}">${x.cancelled?'Ficha cancelada · Histórico':'Biometria confirmada · Documento certificado'}</span><button class="btn btn-secondary" type="button" data-jpged="${escapeHtml(x.id)}">${x.compactRevision?'Baixar PDF atualizado':'Baixar PDF original'}</button>${x.compactRevision && x.compactRevision.layoutVersion!=='compact-2-orientacao'?`<button class="btn btn-secondary" type="button" data-jpged="${escapeHtml(x.id)}" data-original="true">Original anterior</button>`:''}${x.cancelled||(x.compactRevision?.layoutVersion||x.layoutVersion)==='compact-2-orientacao'?'':`<button class="btn btn-primary" type="button" data-layout="${escapeHtml(x.id)}">Atualizar impressão</button>`}</div></div>`).join(''):'Nenhum documento certificado encontrado nesta página.';
+  rows.forEach((item,index)=>{if(!item.cancelled)renderJpgedSync($('jpgedList').children[index],item.v10Sync);});
   $('jpgedList').querySelectorAll('[data-jpged]').forEach(button=>button.onclick=async()=>{button.disabled=true;try{await downloadJpged(button.dataset.jpged,button.dataset.original==='true');}catch(error){handleAppError(error);}finally{button.disabled=false;}});
   $('jpgedList').querySelectorAll('[data-layout]').forEach(button=>button.onclick=()=>updateJpgedLayout(button));
   $('jpgedNext').classList.toggle('hidden',!jpgedCursor);
@@ -198,7 +220,7 @@ async function updateJpgedLayout(button){
   const controller=new AbortController();operationControllers.add(controller);clearAppError();button.disabled=true;button.textContent='Atualizando impressão…';
   try{
     const result=ensureSuccess(await api('/api/jpged/documentos/'+encodeURIComponent(id)+'/atualizar-layout',{method:'POST',body:'{}',signal:controller.signal}));assertOperationContext(context);
-    jpgedItems=jpgedItems.map(item=>item.id===id?{...item,layoutVersion:'compact-2-orientacao',compactRevision:result.body.revision||item.compactRevision,...(item.v10Sync?{v10Sync:{status:'pending',message:'A versão atualizada será enviada automaticamente ao V10.'}}:{})}:item);renderJpged();
+    jpgedItems=jpgedItems.map(item=>item.id===id?{...item,layoutVersion:'compact-2-orientacao',compactRevision:result.body.revision||item.compactRevision,...(item.v10Sync?{v10Sync:{status:'pending',company:{status:'pending'},user:{status:'pending'}}}:{})}:item);renderJpged();scheduleJpgedRefresh(jpgedGeneration);
   }catch(error){try{assertOperationContext(context);handleAppError(error);}catch{}}
   finally{operationControllers.delete(controller);button.disabled=false;button.textContent='Atualizar impressão';}
 }
@@ -253,3 +275,4 @@ $('jpgedDestinationSelect')?.addEventListener('change',()=>{$('jpgedDestinationS
 $('jpgedDestinationSave')?.addEventListener('click',saveV10Destination);
 $('jpgedDestinationEdit')?.addEventListener('click',openV10Destination);
 $('jpgedDestinationCancel')?.addEventListener('click',closeV10Destination);
+$('jpgedHistory')?.addEventListener('change',()=>loadJpged());
