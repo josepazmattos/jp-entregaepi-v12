@@ -120,3 +120,49 @@ test('V10 informa apenas motivos conhecidos, sem propagar mensagens, e bloqueia 
   const missing={status:'blocked',reason:'Ficha de origem não localizada.'};
   assert.deepEqual(await state(),{status:'blocked',company:missing,user:missing});
 });
+
+test('JPGED confirma somente o recibo automático da V10 atual quando havia outro CNPJ manual',async t=>{
+ const {ged,store,service}=syncTest(t);
+ const f=await store.create('ficha',{empresaId:'A',status:'assinada'});
+ await ged.put('A','DOC',f.id,{fichaId:f.id,pdfHash:'abc'});
+ await ged.put('A','V10DEST','current',{sourceCnpj:'11222333000181',destinationCnpj:'12345678000195',destinationId:7});
+ const r={v10EmpresaId:8,mappingVersion:0,linkVersion:1,cnpj:'11222333000181',routeVersion:3,automaticMatch:true,pdfHash:'abc',status:'synced'};
+ const state=async()=> (await service.documents('A')).items[0].v10Sync;
+ await ged.put('A','SYNCV10',f.id,r);
+ await ged.put('A','SYNCV10USER',f.id,{...r,automaticMatch:false});
+ assert.equal((await state()).company.status,'synced');
+ assert.equal((await state()).user.status,'pending');
+ await ged.put('A','SYNCV10',f.id,{...r,cnpj:'12345678000195'},1);
+ await ged.put('A','SYNCV10USER',f.id,{...r,automaticMatch:false,mappingVersion:1,v10EmpresaId:7},1);
+ assert.equal((await state()).company.status,'pending');
+ assert.equal((await state()).user.status,'blocked');
+ await ged.put('A','SYNCV10',f.id,{...r,linkVersion:2},2);
+ assert.equal((await state()).company.status,'pending');
+ await ged.put('A','SYNCV10',f.id,{...r,status:'blocked',code:'V10_DESTINO_ALTERADO'},3);
+ assert.equal((await state()).company.status,'blocked');
+});
+test('JPGED usa três consultas por faixa em uma página cheia, isolando empresa e tipo',async()=>{
+ const calls=[];
+ const rows=Array.from({length:50},(_,i)=>({id:'doc'+String(i).padStart(2,'0'),empresaId:'A',pdfHash:'hash'+i}));
+ const db={send:async cmd=>{
+   calls.push(cmd);const v=cmd.input.ExpressionAttributeValues;
+   if(!v)return {};
+   if(v[':prefix']==='DOC#')return {Items:rows.map(r=>({...r,fichaId:r.id}))};
+   assert.equal(v[':pk'],'EMPRESA#A');assert.equal(cmd.input.ConsistentRead,true);
+   const type=v[':lo'].split('#')[0];
+   assert.equal(v[':lo'],type+'#doc00');assert.equal(v[':hi'],type+'#doc49');
+   if(type==='LAYOUT')return {Items:[]};
+   return {Items:rows.map((r,i)=>({...r,pk:'EMPRESA#A',sk:type+'#'+r.id,status:'synced',empresaId:i===0?'B':'A'}))};
+ }};
+ const ged=createGedStorage({table:'local',bucket:'local',db});
+ const store={getFichaState:async()=>({empresaId:'A',status:'assinada'})};
+ const service=createGedService({ged,store});
+ const previous=process.env.V10_SYNC_ENABLED;
+ try{
+   process.env.V10_SYNC_ENABLED='true';
+   const list=await service.documents('A');assert.equal(list.items.length,50);
+   assert.equal(calls.length,5);
+   assert.equal(list.items[0].v10Sync.status,'pending');
+   assert.equal(list.items[49].v10Sync.status,'synced');
+ }finally{if(previous===undefined)delete process.env.V10_SYNC_ENABLED;else process.env.V10_SYNC_ENABLED=previous;}
+});

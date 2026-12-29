@@ -1,12 +1,14 @@
 {
-  "sourceFile": "RelatorioCA_20261011_100737.csv.gz",
-  "sourceDate": "2026-10-11",
-  "sourceSha256": "5d6da7554ba65e3ebae6b7e82547170de050b37199a29e691e3269ec4d1bc4d6",
-  "sourceGzipSha256": "fbc1887a22f3d4d47761666db5805c2032197af612d79ff92bfcd26c063e326c",
-  "sourceRows": 123873,
-  "distinctCAs": 42474,
+  "sourceFile": "RelatorioCA_20261229_141532.csv.gz",
+  "sourceDate": "2026-12-29",
+  "sourceSha256": "4d13c4405d8e73155e0935fc18f9790b4c34d80fe49fd30507538bd84fa5c41c",
+  "sourceGzipSha256": "4d13c4405d8e73155e0935fc18f9790b4c34d80fe49fd30507538bd84fa5c41c",
+  "sourceRows": 123697,
+  "distinctCAs": 42723,
   "ambiguousCAs": 24,
   "idPrefix": "relatorio-5d6da7554ba6-",
-  "indexSha256": "adff850a23c86601bc3367f1f329d47f0869c45b30b1478e3070f6494c2e7dfd",
-  "storage": "Read-only bundle in Lambda; original upload and generated data are not committed to the public repository. Rebuild with scripts/build-epi-report.py."
+  "indexSha256": "f32811e1e6c5d232ae0de4fa3676a984e1d596e40448315bbf1e8b1877a12e68",
+  "storage": "Catálogo CAEPI do MTE com prefixo de identificadores preservado para os kits existentes. Reconstruir com scripts/build-epi-report.py e --id-prefix.",
+  "manifestSha256": "471b51b843f32cceed439b3c81604ee722d870eff7bfa294f7a8e04b1b8ad658",
+  "bootstrapSha256": "280ab44e5d4d71c464638cc525df7ebe6d132c947cd009c9b4f60256988aab03"
 }

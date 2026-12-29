@@ -20,6 +20,37 @@ export function createGedStorage({ table = process.env.JPGED_TABLE, bucket = pro
     ready(); const Key = key(company,type,id);
     return memory ? structuredClone(records.get(JSON.stringify(Key)) || null) : (await db.send(new GetCommand({ TableName: table, Key, ConsistentRead: true }))).Item || null;
   }
+  // Uma consulta por faixa de chaves da página, sempre na partição da empresa.
+  // Para buscas esparsas, não percorrer o histórico inteiro.
+  async function related(company,type,ids) {
+    ready();
+    if(!['LAYOUT','SYNCV10','SYNCV10USER'].includes(type)||!Array.isArray(ids)||ids.length<1||ids.length>50)
+      throw httpError(400,'Conjunto de documentos inválido.','JPGED_KEY');
+    const keys=ids.map(id=>key(company,type,id).sk).sort();
+    const partition=key(company,type,'list').pk;
+    const wanted=new Set(ids),result=new Map();
+    const accept=item=>{
+      if(item&&wanted.has(item.id)&&item.empresaId===company&&item.pk===partition&&item.sk===type+'#'+item.id)
+        result.set(item.id,item);
+    };
+    if(memory){
+      for(const id of wanted)accept(await get(company,type,id));
+      return result;
+    }
+    const page=await db.send(new QueryCommand({
+      TableName:table,ConsistentRead:true,Limit:ids.length+5,
+      KeyConditionExpression:'pk = :pk AND sk BETWEEN :lo AND :hi',
+      ExpressionAttributeValues:{':pk':partition,':lo':keys[0],':hi':keys.at(-1)}
+    }));
+    for(const row of page.Items||[])accept(row);
+    if(page.LastEvaluatedKey){
+      const remaining=ids.filter(id=>!result.has(id)&&type+'#'+id>page.LastEvaluatedKey.sk);
+      for(let i=0;i<remaining.length;i+=6){
+        await Promise.all(remaining.slice(i,i+6).map(async id=>accept(await get(company,type,id))));
+      }
+    }
+    return result;
+  }
   async function put(company, type, id, data, expected = 0) {
     ready(); const Key = key(company,type,id), item = { ...data, ...Key, empresaId: company, id, version: expected+1 };
     if (Buffer.byteLength(JSON.stringify(item)) > 280000) throw httpError(413, 'Registro JPGED muito grande.', 'JPGED_RECORD_LIMIT');
@@ -43,6 +74,6 @@ export function createGedStorage({ table = process.env.JPGED_TABLE, bucket = pro
   }
   async function readBlob(path) {ready();if(memory){if(!blobs.has(path))throw httpError(404,'Arquivo não encontrado.');return Buffer.from(blobs.get(path));}const result=await objects.send(new GetObjectCommand({Bucket:bucket,Key:path}));return Buffer.from(await result.Body.transformToByteArray());}
   async function download(path, filename) {ready();if(memory)return 'https://example.invalid/jpged-test.pdf';return getSignedUrl(objects,new GetObjectCommand({Bucket:bucket,Key:path,ResponseContentDisposition:attachmentDisposition(filename),ResponseCacheControl:'private, no-store'}),{expiresIn:60});}
-  return {get,put,list,saveBlob,readBlob,download,configured:()=>memory||Boolean(table&&bucket)};
+  return {get,related,put,list,saveBlob,readBlob,download,configured:()=>memory||Boolean(table&&bucket)};
 }
 export const gedStorage=createGedStorage();

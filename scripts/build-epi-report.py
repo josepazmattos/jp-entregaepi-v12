@@ -55,7 +55,9 @@ def parse(data):
                             'ambiguous':True,'variants':alternatives})
     return records, count
 
-def build(source, output, date):
+def build(source, output, date, id_prefix=None):
+    if id_prefix is not None and not re.fullmatch(r"relatorio-[a-f0-9]{12}-", id_prefix):
+        raise ValueError("Prefixo de catálogo inválido.")
     raw = source.read_bytes()
     csv_data, member = ca_builder.extract_gzip(raw)
     records, row_count = parse(csv_data)
@@ -78,7 +80,7 @@ def build(source, output, date):
     manifest = {'schemaVersion':1,'sourceKind':'uploaded-relatorio-ca','sourceFile':source.name,
                 'sourceDate':date,'sourceSha256':source_hash,'sourceGzipSha256':hashlib.sha256(member).hexdigest(),
                 'sourceRows':row_count,'total':len(records),'ambiguousTotal':sum(r['ambiguous'] for r in records),
-                'idPrefix':f'relatorio-{source_hash[:12]}-','index':index_file,'shards':shards}
+                'idPrefix':id_prefix or f'relatorio-{source_hash[:12]}-','index':index_file,'shards':shards}
     (output/'manifest.json').write_bytes(encoded(manifest))
     return manifest
 
@@ -87,5 +89,6 @@ if __name__ == '__main__':
     parser.add_argument('--source',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--date',required=True)
+    parser.add_argument('--id-prefix',help='Prefixo existente para preservar o vínculo dos kits por CA')
     args=parser.parse_args()
-    print(json.dumps(build(args.source,args.output,args.date),ensure_ascii=False))
+    print(json.dumps(build(args.source,args.output,args.date,args.id_prefix),ensure_ascii=False))

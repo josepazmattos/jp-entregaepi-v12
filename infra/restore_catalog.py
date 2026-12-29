@@ -7,8 +7,8 @@ from pathlib import Path
 import re
 import zipfile
 
-MANIFEST_SHA = "fa3199be2b098e06629a9ec702d965c7043582d055cfdcbb943ff22fd4fdb5d0"
-BOOTSTRAP_SHA = "733bbf2411f9e927f1c969e861c18c5ca5083881c8b29a677cea2b7366e227ba"
+MANIFEST_SHA = "471b51b843f32cceed439b3c81604ee722d870eff7bfa294f7a8e04b1b8ad658"
+BOOTSTRAP_SHA = "280ab44e5d4d71c464638cc525df7ebe6d132c947cd009c9b4f60256988aab03"
 BOOTSTRAP_KEY = "EntregaEPI-backup-catalogo/" + BOOTSTRAP_SHA + ".bin"
 BASE = "src/data/epi-report/"
 
@@ -22,6 +22,7 @@ def validate(read, source, manifest_hash=MANIFEST_SHA):
     m = json.loads(raw)
     if (m["schemaVersion"] != 1 or m["sourceKind"] != "uploaded-relatorio-ca"
             or m["sourceSha256"] != source["sourceSha256"]
+            or m.get("idPrefix") != source.get("idPrefix")
             or m["total"] != source["distinctCAs"]
             or m["index"]["sha256"] != source["indexSha256"]):
         raise ValueError("A origem do catálogo diverge do relatório aprovado.")
@@ -39,7 +40,8 @@ def validate(read, source, manifest_hash=MANIFEST_SHA):
 def prepare(root: Path, backup: Path, private: Path, fetch):
     source = json.loads((root / "data/epi-report-source.json").read_bytes())
     with zipfile.ZipFile(backup) as z:
-        if BASE + "manifest.json" in z.namelist():
+        if (BASE + "manifest.json" in z.namelist() and z.getinfo(BASE + "manifest.json").file_size <= 131072
+                and digest(z.read(BASE + "manifest.json")) == MANIFEST_SHA):
             def previous(n):
                 info = z.getinfo(BASE + n)
                 if info.file_size > 8388608:
@@ -47,7 +49,7 @@ def prepare(root: Path, backup: Path, private: Path, fetch):
                 return z.read(info)
             files = validate(previous, source)
         else:
-            # Recuperação única. Só aceita o envelope de dados fixado, cifrado em repouso.
+            # Catálogo anterior ausente ou de outra versão. Só aceita o envelope de dados fixado, cifrado em repouso.
             staging = private / "catalog-bootstrap.bin"
             try:
                 meta = fetch(BOOTSTRAP_KEY, staging)

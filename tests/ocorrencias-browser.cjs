@@ -49,6 +49,42 @@ items=await db.list('ocorrencia_epi',a.id);assert.ok(items[0].reposicaoFichaId);
 const printHtml=await page.evaluate(id=>{const f=cache.fichas.find(x=>x.id===id);return JP_FICHA.buildDocument(f,{}, {},[]);},replacement.id);assert.ok(!printHtml.includes('Não informada nesta ficha'));assert.ok(!printHtml.includes(items[0].numero));
 await page.evaluate(()=>goScreen('entrega'));await page.locator('#epiVales').click();await page.getByRole('button',{name:new RegExp(items[0].numero)}).click();await page.waitForFunction(()=>document.querySelectorAll('dialog').length===2);assert.ok((await page.locator('dialog').last().innerText()).includes(replacement.numero));await page.locator('dialog').last().screenshot({path:path.join(output,'vale-registrado.png')});
 await page.locator('dialog').last().getByRole('button',{name:'Fechar',exact:true}).click();await page.locator('dialog').getByRole('button',{name:'Fechar',exact:true}).click();
+// Perda de resposta depois da gravação efetiva. Mesmo após recarregar a
+// página, repetir a tentativa deve devolver o recibo da primeira ficha.
+const submitted=[];
+await page.route('**/api/fichas',async route=>{
+  if(route.request().method()!=='POST')return route.continue();
+  const reply=await route.fetch();
+  const {item}=await reply.json();
+  submitted.push({requestId:route.request().postDataJSON().requestId,id:item?.id});
+  if(submitted.length===1)return route.fulfill({status:502,json:{ok:false,error:'Resposta perdida após gravar'}});
+  await route.fulfill({response:reply});
+});
+async function deliverAgain(){
+  await page.evaluate(async()=>{goScreen('entrega');await window.JP_UNIDADES.load();});
+  await page.locator('#entregaTrabalhador').selectOption(w.id);
+  await page.locator('#entregaEpi').selectOption(e.id);
+  await page.locator('#entregaTipo').selectOption('Entrega');
+  await page.locator('#entregaForm button[type=submit]').click();
+}
+await deliverAgain();
+await page.waitForFunction(()=>document.getElementById('appMessage').textContent.includes('confirmar a gravação'));
+assert.equal((await db.list('ficha',a.id)).length,56);
+assert.equal(await page.locator('#entregaEpi').inputValue(),e.id);
+assert.match(submitted[0].requestId,/^[0-9a-f-]{36}$/);
+assert.ok(submitted[0].id);
+await page.reload();
+await page.waitForFunction(()=>cache.fichas.length===56);
+await deliverAgain();
+await page.waitForSelector('#screen-fichas.active');
+assert.deepEqual(submitted[1],submitted[0]);
+assert.equal((await db.list('ficha',a.id)).length,56);
+await deliverAgain();
+await page.waitForFunction(()=>cache.fichas.length===57);
+assert.notEqual(submitted[2].requestId,submitted[0].requestId);
+assert.notEqual(submitted[2].id,submitted[0].id);
+assert.equal((await db.list('ficha',a.id)).length,57);
+assert.equal(sent.length,1);
 await page.locator('#empresaAtivaSelect').selectOption(b.id);await page.waitForFunction(id=>activeEmpresaId===id,b.id);await page.evaluate(()=>goScreen('entrega'));await page.locator('#epiVales').click();assert.match(await page.locator('dialog').innerText(),/Nenhum vale/);await page.locator('.dialog-close').click();
-assert.deepEqual(errors,[]);console.log(JSON.stringify({ok:true,checks:['emails-multiplos','vale-separado','envio-unico','reposicao-vinculada','ficha-sem-mensagem','isolamento-empresa'],realEmailsSent:0}));
+assert.deepEqual(errors,[]);console.log(JSON.stringify({ok:true,checks:['emails-multiplos','vale-separado','envio-unico','reposicao-vinculada','ficha-sem-mensagem','isolamento-empresa','retomada-apos-502','nova-entrega-intencional'],realEmailsSent:0}));
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));});

@@ -13,7 +13,7 @@ function signingId(value) {
   return value;
 }
 
-function registerIsolatedRoutes(router, { signer, admin, invoke, enqueue, recent }) {
+function registerIsolatedRoutes(router, { signer, admin, invoke, enqueue, recent, v10 }) {
   const call = (req, target, action, extra = {}) => {
     if (!signer || !admin) throw httpError(503,'O cofre está indisponível.','SEGURANCA_INDISPONIVEL');
     return invoke(target, { action, token: bearer(req.headers), company: req.gedCompany.id, ...extra });
@@ -70,7 +70,10 @@ function registerIsolatedRoutes(router, { signer, admin, invoke, enqueue, recent
     return body;
   };
   router.post('/v10/destino', requireMaster, async (req,res) => {
-    ok(res, await call(req, admin, 'destination', { body: adminBody(req) }));
+    const body=adminBody(req);
+    await v10.validate(req.gedCompany,body);
+    const saved=await call(req, admin, 'destination', {body});
+    ok(res,{...saved,message:'Destino salvo. A sincronização depende da validação de cada ficha.'});
   });
   router.post('/cofre/preparar', requireMaster, async (req,res) => {
     ok(res, { configuration: await call(req, admin, 'start', { body: adminBody(req) }) });
@@ -130,7 +133,7 @@ export function createGedRouter({
   router.get('/documentos',async(req,res)=>ok(res,await service.documents(company(req),req.query.cursor||'',req.query.q||'',{includeCancelled:req.query.historico==='1'})));
   // No local write or signing handler is mounted if either isolated service is configured.
   if (isolated) {
-    registerIsolatedRoutes(router, { signer, admin, invoke, enqueue, recent });
+    registerIsolatedRoutes(router, { signer, admin, invoke, enqueue, recent, v10 });
     return router;
   }
   router.get('/certificado',async(req,res)=>ok(res,{certificate:await service.certificate(company(req))}));

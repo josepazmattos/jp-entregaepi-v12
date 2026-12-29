@@ -116,9 +116,9 @@ test('cofre, layout e destino V10 usam as funções isoladas e preservam as rest
   const { calls, request } = fixture({
     start:{ id:'setup' }, destination:{ saved:true },
     layout:{ completed:true, documentId:'doc-1', private:'hidden' }
-  });
+  },{v10:{validate:async(company,body)=>{assert.equal(company.id,'A');assert.deepEqual(body,{destinationId:31,version:2});}}});
   const start = { path:'/cofre/preparar', body:{chain:['synthetic']} };
-  const destination = { path:'/v10/destino', body:{destinationId:'dest-1',version:2} };
+  const destination = { path:'/v10/destino', body:{destinationId:31,version:2} };
   for (const fields of [start, destination]) {
     await assert.rejects(request('POST',fields.path,fields), {status:403});
     await assert.rejects(request('POST',fields.path,{...fields,auth:master,body:{pfx:'forbidden'}}), {status:400});
@@ -149,4 +149,10 @@ test('Lambda não ativa o fluxo legado se faltarem as duas funções do cofre', 
     if (before === undefined) delete process.env.AWS_LAMBDA_FUNCTION_NAME;
     else process.env.AWS_LAMBDA_FUNCTION_NAME = before;
   }
+});
+
+test('em produção, uma divergência de CNPJ bloqueia a gravação antes de chamar o cofre',async()=>{
+  const {calls,request}=fixture({},{v10:{validate:async()=>{throw Object.assign(new Error('CNPJ divergente'),{status:409,code:'V10_EMPRESA_DIVERGENTE'});}}});
+  await assert.rejects(request('POST','/v10/destino',{path:'/v10/destino',auth:master,body:{destinationId:31,version:0}}),{status:409,code:'V10_EMPRESA_DIVERGENTE'});
+  assert.equal(calls.length,0);
 });

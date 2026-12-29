@@ -269,7 +269,7 @@ test('cadastro recusado preserva campos e permite nova tentativa',async()=>{
 
 test('emissão inclui snapshots e termo integral somente após validar trabalhador e EPI',async()=>{
   const app=appHarness((url,options)=>options.method==='POST'?{body:{ok:true,item:{id:'NOVA-FICHA-TESTE'}}}:initialRoute(url));
-  await app.run('refreshAll()');
+  syntheticAuth(app);await app.run('refreshAll()');
   const form=app.elements.entregaForm;form.fields={trabalhadorId:worker.id,epiId:epi.id,tipo:'Entrega',quantidade:'2'};
   await form.listeners.submit[0]({preventDefault(){},target:form});
   const request=app.requests.find(item=>item.options.method==='POST');
@@ -283,6 +283,45 @@ test('emissão inclui snapshots e termo integral somente após validar trabalhad
   assert.equal(form.submitButton.disabled,false);
 });
 
+test('tentativas pendentes de entrega são isoladas por usuário, empresa, tela e conteúdo',async()=>{
+  const app=appHarness(()=>({status:502,body:{ok:false}}));
+  syntheticAuth(app,'MASTER','pessoa-1');
+  app.run('saveActiveCompany("empresa-1")');
+  const send=async(flow='entrega',qty=1)=>{
+    await assert.rejects(app.run(`sendDelivery("${flow}",{trabalhadorId:"w",itens:[{epiId:"e",quantidade:${qty}}]})`),/confirmar a gravação/);
+    return JSON.parse(app.requests.at(-1).options.body).requestId;
+  };
+  const first=await send();
+  assert.match(first,/^[0-9a-f-]{36}$/);
+  assert.equal(await send(),first);
+  assert.notEqual(await send('rapida'),first);
+  assert.notEqual(await send('entrega',2),first);
+  app.run('saveActiveCompany("empresa-2")');
+  assert.notEqual(await send(),first);
+  app.run('saveActiveCompany("empresa-1")');
+  syntheticAuth(app,'MASTER','pessoa-2');
+  assert.notEqual(await send(),first);
+  syntheticAuth(app,'MASTER','pessoa-1');
+  assert.equal(await send(),first);
+});
+test('resposta de gravação inválida mantém o recibo e falha posterior de listagem informa ficha gerada',async()=>{
+  let writes=0;
+  const app=appHarness((url,options)=>{
+    if(options.method==='POST')return {body:++writes===1?{}:{item:{id:'gravada',numero:'EPI-TESTE',empresaId:company.id}}};
+    if(writes&&url.endsWith('/api/fichas'))return {status:503,body:{ok:false}};
+    return initialRoute(url);
+  });
+  syntheticAuth(app);await app.run('refreshAll()');
+  const form=app.elements.entregaForm;form.fields={trabalhadorId:worker.id,epiId:epi.id,tipo:'Entrega',quantidade:'2'};
+  const submit=()=>form.listeners.submit[0]({preventDefault(){},target:form});
+  await submit();
+  assert.match(app.elements.appMessage.textContent,/confirmar a gravação/);
+  await submit();
+  const sent=app.requests.filter(r=>r.options.method==='POST').map(r=>JSON.parse(r.options.body));
+  assert.equal(sent[0].requestId,sent[1].requestId);
+  assert.match(app.elements.appMessage.textContent,/EPI-TESTE gerada/);
+  assert.equal(app.run("cache.fichas.filter(f=>f.id==='gravada').length"),1);
+});
 test('quantidade inválida não envia nova ficha',async()=>{
   const app=appHarness(initialRoute);
   await app.run('refreshAll()');
@@ -682,7 +721,7 @@ test('ficha mista imprime datas por item e uma única imagem de assinatura',()=>
 test('lista de movimentações repete EPI, preserva itens após falha e limpa ao trocar empresa',async()=>{
   let refuse=true;
   const app=appHarness((url,options)=>options.method==='POST'?{status:refuse?500:200,body:refuse?{ok:false,error:'Falha sintética'}:{ok:true,item:{id:'FICHA-MISTA'}}}:initialRoute(url));
-  await app.run('refreshAll()');
+  syntheticAuth(app);await app.run('refreshAll()');
   const form=app.elements.entregaForm;
   for(const tipo of ['Devolução','Entrega','Devolução']){form.fields={trabalhadorId:worker.id,epiId:epi.id,tipo,quantidade:'3'};app.run('addEntregaItem()');}
   assert.equal(app.run('entregaItems.length'),3);assert.equal(app.elements.entregaTrabalhador.disabled,true);

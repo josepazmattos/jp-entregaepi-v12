@@ -380,7 +380,7 @@ async function certifyConfirmedSignature(item,ficha,preview,dialog,context){
   cache.fichas=cache.fichas.map(x=>x.id===item.id?item:x);
   // A confirmação da API inicia a certificação na sessão, mesmo com a prévia fechada.
   const certification=typeof certifyFicha==='function'
-    ? certifyFicha(item.id,preview,context)
+    ? certifyFicha(item.id,preview,context,item)
     : Promise.reject(new Error('O componente de certificação não está disponível.'));
   try{
     renderFichas();renderDashboard();
@@ -496,7 +496,7 @@ function setupPrintWindow(preview,ficha,context){
   };
   toolbar.querySelector('#certifyDocument').onclick=async event=>{
     if(event.currentTarget.disabled)return;
-    try{await certifyFicha(ficha.id,preview,context);}
+    try{await certifyFicha(ficha.id,preview,context,ficha);}
     catch(error){
       try{assertOperationContext(context);}catch{return;}
       const label=certificationView(preview,'printSignatureStatus');

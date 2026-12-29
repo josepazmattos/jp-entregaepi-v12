@@ -59,12 +59,16 @@ async function run(browser,role,scenario){
       if(p==='/api/trabalhadores')return json({ok:true,items:[worker]});
       if(p==='/api/jpged/certificado')return json({ok:true,isolated:true,certificate:{active:true,mode:'vault',kind:'e-CNPJ',vaultState:'Enabled',validFrom:'2020-01-01T12:00:00Z',validTo:'2099-01-01T12:00:00Z'}});
       if(p==='/api/fichas'){
+        if(ficha.certificacao&&scenario==='lista-falhou')return json({ok:false,error:'Listagem indisponível'},503);
         if(ficha.certificacao)assert.equal(url.searchParams.get('recentIds'),ficha.id);
         const summary={...ficha,detalhePendente:true};
         if(ficha.assinaturaBiometrica){summary.detalhePendente=true;summary.assinaturaBiometrica={...ficha.assinaturaBiometrica};delete summary.assinaturaBiometrica.realFingerImage}
         return json({ok:true,items:[summary]});
       }
-      if(p==='/api/fichas/'+ficha.id)return json({ok:true,item:ficha});
+      if(p==='/api/fichas/'+ficha.id){
+        if(ficha.certificacao&&scenario==='detalhe-falhou')return json({ok:false,error:'Detalhe indisponível'},503);
+        return json({ok:true,item:ficha});
+      }
       if(p==='/api/fichas/'+ficha.id+'/assinatura-contexto')return json({ok:true,worker,ficha,facial:{enabled:true,noticeId:'test-notice',enrollment:{id:'test-face'}}});
       if(sequence.includes(p)){
         assert.equal(req.method(),'POST');
@@ -98,6 +102,7 @@ async function run(browser,role,scenario){
         if(p===paths.prepare)return json({ok:true,isolated:true,mode:'vault',jobId:'test-job'});
         if(scenario==='cofre-indisponivel')return json({ok:false,error:'Serviço de certificação temporariamente indisponível.'},503);
         ficha.certificacao={documentId:'mock-doc',status:'certificado'};
+        if(scenario==='resposta-perdida')return json({ok:false,error:'Resposta da certificação perdida'},502);
         return json({ok:true,completed:true,documentId:'mock-doc'});
       }
       throw Error('Unexpected request '+p);
@@ -182,7 +187,11 @@ async function run(browser,role,scenario){
     assert.equal(ui.certificar,scenario==='cofre-indisponivel');
     const success=!['cofre-indisponivel','digital-divergente'].includes(scenario);
     assert.equal(ui.pdf,success?'Baixar PDF original':null);
-    if(success)assert.equal(ui.estado,'Biometria confirmada · Documento certificado');
+    if(success){
+      assert.equal(ui.estado,'Biometria confirmada · Documento certificado');
+      assert.equal(await page.locator('[data-ficha-id="synthetic-form"]').count(),0);
+      assert.equal(await page.evaluate(()=>cache.fichas.find(x=>x.id==='synthetic-form').certificacao.documentId),'mock-doc');
+    }
     if(scenario==='cofre-indisponivel')assert.match(ui.estado,/Biometria confirmada · Certificação pendente/);
     if(scenario==='digital-divergente')assert.equal(ui.estado,'Não assinada');
     assert.deepEqual(errors,[]);
@@ -196,7 +205,7 @@ async function run(browser,role,scenario){
 }
 (async()=>{
   const browser=await chromium.launch({headless:true,executablePath:process.env.JP_TEST_CHROMIUM,args:['--no-sandbox','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND','--disable-quic']});
-  const scenarios=['sucesso','dupla-tentativa','fechar-assinando','fechar-preparando','digital-divergente','cofre-indisponivel','facial','facial-fechar-assinando','sair-preparando'];
+  const scenarios=['sucesso','dupla-tentativa','fechar-assinando','fechar-preparando','digital-divergente','cofre-indisponivel','facial','facial-fechar-assinando','sair-preparando','lista-falhou','detalhe-falhou','resposta-perdida'];
   try{
     const runs=await Promise.allSettled(['Empresa','Master'].map(async role=>{
       for(const scenario of scenarios)await run(browser,role,scenario);

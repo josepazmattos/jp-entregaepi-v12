@@ -1,5 +1,6 @@
 let jpgedSearchTimer;
-function scheduleJpgedSearch(){clearTimeout(jpgedSearchTimer);jpgedGeneration++;jpgedSearchTimer=setTimeout(()=>loadJpged(),300);}
+function scheduleJpgedSearch(){clearTimeout(jpgedSearchTimer);jpgedGeneration++;jpgedSearchTimer=setTimeout(()=>loadJpged(false,false,true),300);}
+let jpgedPollAttempt=0;
 let jpgedItems=[],jpgedCursor='',jpgedGeneration=0,certificateGeneration=0,jpgedSyncTimer=null,jpgedRequestCursor='';
 let certificateSnapshot=null;
 
@@ -17,6 +18,7 @@ function resetJpged(){
   clearTimeout(jpgedSearchTimer);clearTimeout(jpgedSyncTimer);jpgedRequestCursor='';
   if($('jpgedSearch'))$('jpgedSearch').value='';
   if($('jpgedHistory'))$('jpgedHistory').checked=false;
+  jpgedPollAttempt=0;$('jpgedPollWarning')?.remove();
   resetV10Destination();if(typeof certificateCleanup==='function')certificateCleanup();
   jpgedItems=[];jpgedCursor='';jpgedGeneration++;certificateGeneration++;certificateSnapshot=null;
   certificateIndicator('Não verificado','idle');
@@ -117,73 +119,127 @@ function certificationView(preview,id){
   try{return preview&&!preview.closed&&preview.document.getElementById(id);}
   catch{return null;}
 }
-async function certifyFicha(id,preview,context=operationContext()){
+async function certifyFicha(id,preview,context=operationContext(),signedItem=null){
   assertOperationContext(context);
   const key=JSON.stringify([context.session,context.company,context.empresa,id]);
   const button=certificationView(preview,'certifyDocument');
   if(button)button.disabled=true;
   let current=activeCertifications.get(key);
   if(!current){
-    current=Promise.resolve().then(()=>runCertification(id,preview,context));
+    current=Promise.resolve().then(()=>runCertification(id,preview,context,signedItem));
     activeCertifications.set(key,current);
   }
   try{
     const ficha=await current;
     assertOperationContext(context);
-    if(certificationView(preview,'printSignatureStatus'))updatePrintWindow(preview,ficha);
+    if(certificationView(preview,'printSignatureStatus')){
+      try{updatePrintWindow(preview,ficha);}catch{
+        // Uma falha de impressão não pode rebaixar a confirmação do cofre.
+        if(certificationView(preview,'printSignatureStatus'))preview.document.getElementById('printSignatureStatus').textContent='Documento certificado. Consulte o PDF no JPGED.';
+      }
+    }
     return ficha;
   }finally{
     if(activeCertifications.get(key)===current)activeCertifications.delete(key);
     if(button)button.disabled=false;
   }
 }
-async function runCertification(id,preview,context){
+async function runCertification(id,preview,context,signedItem){
   assertOperationContext(context);
   const message=text=>{const label=certificationView(preview,'printSignatureStatus');if(label)label.textContent=text;};
-  message('Biometria confirmada · Preparando o documento certificado...');
-  const r=ensureSuccess(await api('/api/jpged/fichas/'+encodeURIComponent(id)+'/preparar',{method:'POST',body:'{}'}));assertOperationContext(context);
-  let documentId=r.body.documentId;
-  if(r.body.completed!==true){
-    message('Biometria confirmada · Assinando com o certificado da empresa...');
-    if(!r.body.jobId)throw new Error('O assinador não confirmou a preparação do documento.');
-    if(r.body.mode==='vault'||r.body.isolated===true){
-      const signed=ensureSuccess(await api('/api/jpged/assinaturas/'+encodeURIComponent(r.body.jobId)+'/certificar',{method:'POST',body:'{}'}));
-      documentId=signed.body?.documentId;
-      if(signed.body?.completed!==true)throw new Error('A certificação do documento ainda não foi confirmada.');
-    }else{
-      if(certificateSnapshot?.isolated&&certificateSnapshot.empresa===context.empresa)throw new Error('O serviço não confirmou o uso do certificado no cofre.');
-      await certificateAgent('sign',r.body.jobId,context);
-    }
+  const signed=f=>f?.id===id&&f.empresaId===context.empresa&&f.status==='assinada'&&f.assinaturaBiometrica?.verificada===true;
+  const previous=signed(signedItem)?signedItem:cache.fichas.find(signed);
+  const validId=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(value);
+  let documentId,submissionError;
+  try{
+    message('Biometria confirmada · Preparando o documento certificado...');
+    const r=ensureSuccess(await api('/api/jpged/fichas/'+encodeURIComponent(id)+'/preparar',{method:'POST',body:'{}'}));
     assertOperationContext(context);
+    if(r.body.completed===true)documentId=r.body.documentId;
+    else{
+      message('Biometria confirmada · Assinando com o certificado da empresa...');
+      if(!r.body.jobId)throw new Error('O assinador não confirmou a preparação do documento.');
+      if(r.body.mode==='vault'||r.body.isolated===true){
+        const completed=ensureSuccess(await api('/api/jpged/assinaturas/'+encodeURIComponent(r.body.jobId)+'/certificar',{method:'POST',body:'{}'}));
+        if(completed.body?.completed!==true)throw new Error('A certificação do documento ainda não foi confirmada.');
+        documentId=completed.body.documentId;
+      }else{
+        if(certificateSnapshot?.isolated&&certificateSnapshot.empresa===context.empresa)throw new Error('O serviço não confirmou o uso do certificado no cofre.');
+        await certificateAgent('sign',r.body.jobId,context);
+      }
+    }
+  }catch(error){
+    assertOperationContext(context);
+    if(error.status&&error.status<500)throw error;
+    // A resposta pode ter se perdido depois da gravação. Consultar, nunca assinar de novo.
+    submissionError=error;
   }
-  await refreshFichas(false,id);assertOperationContext(context);
-  const summary=cache.fichas.find(x=>x.id===id);
-  if(!summary)throw new Error('Atualize a lista para confirmar a situação da ficha.');
-  const ficha=await getFichaParaImpressao(summary,context);
   assertOperationContext(context);
-  if(!ficha.certificacao?.documentId||(documentId&&documentId!==ficha.certificacao.documentId))throw new Error('Atualize a ficha para confirmar o PDF certificado.');
-  renderDashboard();
-  return ficha;
+  let item;
+  const controller=new AbortController();
+  operationControllers.add(controller);
+  const timer=setTimeout(()=>controller.abort(),10000);
+  try{
+    // Consulta consistente de uma ficha específica em vez de atualizar a lista inteira.
+    const detail=ensureSuccess(await api('/api/fichas/'+encodeURIComponent(id),{signal:controller.signal}));
+    item=detail.body?.item;
+
+  }catch(error){
+    assertOperationContext(context);
+    if(submissionError)throw submissionError;
+    // A conclusão autenticada do POST já tem valor, mesmo se o GET falhar.
+    if((error.status&&error.status<500)||!validId(documentId)||!previous||previous.detalhePendente===true)throw error;
+    item={...previous,certificacao:{documentId,status:'certificado'}};
+  }finally{clearTimeout(timer);operationControllers.delete(controller);}
+  assertOperationContext(context);
+  if(!signed(item)||item.detalhePendente===true||previous&&(
+       item.trabalhadorId!==previous.trabalhadorId||
+       (previous.assinaturaBiometrica?.id&&item.assinaturaBiometrica?.id!==previous.assinaturaBiometrica.id))||
+       item.certificacao?.status!=='certificado'||!validId(item.certificacao.documentId)||
+       (documentId&&documentId!==item.certificacao.documentId)){
+    throw submissionError||new Error('Atualize a ficha para confirmar o PDF certificado.');
+  }
+  cache.fichas=cache.fichas.map(x=>x.id===id&&x.empresaId===context.empresa?item:x);
+  try{renderFichas();renderDashboard();}catch{ /* O PDF já foi confirmado. */ }
+  return item;
 }
-async function loadJpged(next=false,refresh=false){
+async function loadJpged(next=false,refresh=false,searchOnly=false){
   clearTimeout(jpgedSyncTimer);
   const context=operationContext(),generation=++jpgedGeneration;setText('jpgedCompany',jpgedCompanyName());
-  if(!next&&!refresh)loadV10Destination();
+  if(!refresh){jpgedPollAttempt=0;$('jpgedPollWarning')?.remove();}
+  if(!next&&!refresh&&!searchOnly)loadV10Destination();
   if(!activeEmpresaId){setText('jpgedList','Selecione uma empresa no topo da página.');return;}
   const requestCursor=refresh?jpgedRequestCursor:next?jpgedCursor:'';jpgedRequestCursor=requestCursor;
   if(!next&&!refresh){jpgedItems=[];jpgedCursor='';}if(!refresh)setText('jpgedList','Consultando documentos...');
   try{const r=ensureSuccess(await api('/api/jpged/documentos?'+new URLSearchParams({q:$('jpgedSearch')?.value||'',...($('jpgedHistory')?.checked?{historico:'1'}:{}),...(requestCursor?{cursor:requestCursor}:{})})));assertOperationContext(context);if(generation!==jpgedGeneration)return;jpgedItems=r.body.items||[];jpgedCursor=r.body.cursor||'';renderJpged();
-    scheduleJpgedRefresh(generation);}
-  catch(error){try{assertOperationContext(context);if(generation===jpgedGeneration&&!refresh)setText('jpgedList',error.message);}catch{}}
+    $('jpgedPollWarning')?.remove();
+    scheduleJpgedRefresh(generation);
+  }catch(error){
+    try{assertOperationContext(context);}catch{return;}
+    if(generation!==jpgedGeneration)return;
+    if(!refresh){setText('jpgedList',error.message);return;}
+    let warning=$('jpgedPollWarning');
+    if(!warning){
+      warning=document.createElement('p');warning.id='jpgedPollWarning';
+      warning.setAttribute('role','status');$('jpgedList').before(warning);
+    }
+    const retry=!error.status||error.status>=500||error.status===429;
+    warning.textContent=retry?'Consulta temporariamente indisponível. Os indicadores serão atualizados em nova tentativa.':'Não foi possível atualizar os indicadores da V10. Confira seu acesso.';
+    if(retry)scheduleJpgedRefresh(generation,true);
+  }
 }
-function scheduleJpgedRefresh(generation){
+function scheduleJpgedRefresh(generation,retry=false){
   clearTimeout(jpgedSyncTimer);
-  if(!jpgedItems.some(item=>item.v10Sync?.status==='pending'))return;
+  const waiting=jpgedItems.some(item=>item.v10Sync?.status==='pending');
+  const blocked=jpgedItems.some(item=>item.v10Sync?.status==='blocked');
+  if(!waiting&&!blocked&&!retry)return;
+  // Aumentar o intervalo quando não há mudança. A sincronização no servidor é independente.
+  const delay=retry||waiting?Math.min(300000,30000*2**Math.min(jpgedPollAttempt,4)):300000;
   jpgedSyncTimer=setTimeout(()=>{
     if(generation!==jpgedGeneration||!$('screen-jpged')?.classList.contains('active'))return;
-    if(document.visibilityState==='visible')loadJpged(false,true);
-    else scheduleJpgedRefresh(generation);
-  },30000);
+    if(document.visibilityState==='visible'){jpgedPollAttempt++;loadJpged(false,true);}
+    else scheduleJpgedRefresh(generation,retry);
+  },delay);
 }
 function renderJpgedSync(row,sync){
   if(!row||!sync)return;
@@ -220,7 +276,7 @@ async function updateJpgedLayout(button){
   const controller=new AbortController();operationControllers.add(controller);clearAppError();button.disabled=true;button.textContent='Atualizando impressão…';
   try{
     const result=ensureSuccess(await api('/api/jpged/documentos/'+encodeURIComponent(id)+'/atualizar-layout',{method:'POST',body:'{}',signal:controller.signal}));assertOperationContext(context);
-    jpgedItems=jpgedItems.map(item=>item.id===id?{...item,layoutVersion:'compact-2-orientacao',compactRevision:result.body.revision||item.compactRevision,...(item.v10Sync?{v10Sync:{status:'pending',company:{status:'pending'},user:{status:'pending'}}}:{})}:item);renderJpged();scheduleJpgedRefresh(jpgedGeneration);
+    jpgedItems=jpgedItems.map(item=>item.id===id?{...item,layoutVersion:'compact-2-orientacao',compactRevision:result.body.revision||item.compactRevision,...(item.v10Sync?{v10Sync:{status:'pending',company:{status:'pending'},user:{status:'pending'}}}:{})}:item);renderJpged();jpgedPollAttempt=0;scheduleJpgedRefresh(jpgedGeneration);
   }catch(error){try{assertOperationContext(context);handleAppError(error);}catch{}}
   finally{operationControllers.delete(controller);button.disabled=false;button.textContent='Atualizar impressão';}
 }
@@ -236,19 +292,30 @@ async function loadV10Destination(){
   resetV10Destination();const panel=$('jpgedDestination');if(!panel||!isMaster()||!activeEmpresaId)return;
   const context=operationContext(),generation=jpgedDestinationGeneration;
   try{const r=ensureSuccess(await api('/api/jpged/v10/destino'));assertOperationContext(context);if(generation!==jpgedDestinationGeneration)return;
-    jpgedDestinationState=r.body;if(!r.body.eligible)return;
+    jpgedDestinationState=r.body;
+    if(!r.body.eligible){
+      if(r.body.message){
+        panel.classList.remove('hidden');showDestinationFields(false);
+        setText('jpgedDestinationMessage',r.body.message);
+      }
+      return;
+    }
     if(r.body.selected&&!r.body.stale){$('jpgedDestinationEdit')?.classList.remove('hidden');return;}
-    await openV10Destination();
+    await openV10Destination(false);
   }catch(error){try{assertOperationContext(context);if(generation===jpgedDestinationGeneration){panel.classList.add('hidden');$('jpgedDestinationEdit')?.classList.add('hidden');$('jpgedDestinationSave').disabled=true;}}catch{}}
 }
-async function openV10Destination(){
+function showDestinationFields(visible){
+  for(const element of $('jpgedDestination').querySelectorAll('.field,button,small'))element.classList.toggle('hidden',!visible);
+}
+async function openV10Destination(focus=true){
     if(!jpgedDestinationState?.eligible||!isMaster()||!activeEmpresaId)return;
+    showDestinationFields(true);
     const selected=jpgedDestinationState.selected;
     $('jpgedDestinationEdit')?.classList.add('hidden');$('jpgedDestination').classList.remove('hidden');
     $('jpgedDestinationCancel')?.classList.toggle('hidden',!selected||!!jpgedDestinationState.stale);
     $('jpgedDestinationQuery').value='';$('jpgedDestinationSelect').replaceChildren();$('jpgedDestinationSave').disabled=true;
-    setText('jpgedDestinationMessage',selected?'Destino salvo: '+selected.nome+' · '+selected.pasta:'O CNPJ não encontrou um destino automático. Selecione a empresa ou pasta do grupo econômico uma única vez.');
-    $('jpgedDestinationQuery').focus();
+    setText('jpgedDestinationMessage',jpgedDestinationState.stale?'O CNPJ da pasta anterior é diferente. Confira o cadastro da empresa na V10.':selected?'Destino salvo para '+selected.nome+' · '+selected.pasta:'Confira o cadastro na V10. Somente pastas com o mesmo CNPJ podem receber as fichas.');
+    if(focus)$('jpgedDestinationQuery').focus();
     await searchV10Destinations();
 }
 function closeV10Destination(){
@@ -261,7 +328,7 @@ async function searchV10Destinations(){
   $('jpgedDestinationSave').disabled=true;
   try{const q=$('jpgedDestinationQuery').value;const r=ensureSuccess(await api('/api/jpged/v10/destinos?q='+encodeURIComponent(q)));assertOperationContext(context);if(generation!==jpgedDestinationGeneration)return;
     select.replaceChildren();for(const item of r.body.items||[]){const option=document.createElement('option');option.value=String(item.id);option.textContent=item.nome+' · '+item.pasta+(item.cnpj?' · '+item.cnpj:'');select.append(option);}select.selectedIndex=-1;
-    setText('jpgedDestinationResults',r.body.items?.length?(r.body.more?'Refine a busca para encontrar outras pastas.':'Selecione o destino desejado.'): 'Nenhuma pasta encontrada.');
+    setText('jpgedDestinationResults',r.body.items?.length?(r.body.more?'Refine a busca para encontrar outras pastas.':'Selecione o destino desejado.'): r.body.more?'Refine a busca pelo CNPJ da empresa.':'Nenhuma pasta com este CNPJ. Confira o cadastro na V10.');
   }catch(error){try{assertOperationContext(context);if(generation===jpgedDestinationGeneration)setText('jpgedDestinationResults',error.message);}catch{}}
 }
 async function saveV10Destination(){
@@ -270,9 +337,9 @@ async function saveV10Destination(){
   try{const r=ensureSuccess(await api('/api/jpged/v10/destino',{method:'POST',body:JSON.stringify({destinationId,version})}));assertOperationContext(context);setText('jpgedDestinationMessage',r.body.message);await loadJpged(false,true);await loadV10Destination();}
   catch(error){try{assertOperationContext(context);setText('jpgedDestinationMessage',error.message);}catch{}}
 }
-$('jpgedDestinationQuery')?.addEventListener('input',()=>{clearTimeout(jpgedDestinationSearchTimer);jpgedDestinationSearchTimer=setTimeout(searchV10Destinations,300);});
+$('jpgedDestinationQuery')?.addEventListener('input',()=>{clearTimeout(jpgedDestinationSearchTimer);jpgedDestinationGeneration++;$('jpgedDestinationSave').disabled=true;$('jpgedDestinationSelect').replaceChildren();jpgedDestinationSearchTimer=setTimeout(searchV10Destinations,300);});
 $('jpgedDestinationSelect')?.addEventListener('change',()=>{$('jpgedDestinationSave').disabled=!$('jpgedDestinationSelect').value;});
 $('jpgedDestinationSave')?.addEventListener('click',saveV10Destination);
-$('jpgedDestinationEdit')?.addEventListener('click',openV10Destination);
+$('jpgedDestinationEdit')?.addEventListener('click',()=>openV10Destination(true));
 $('jpgedDestinationCancel')?.addEventListener('click',closeV10Destination);
 $('jpgedHistory')?.addEventListener('change',()=>loadJpged());

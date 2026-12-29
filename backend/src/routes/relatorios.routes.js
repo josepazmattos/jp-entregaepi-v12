@@ -10,7 +10,10 @@ const reportStorage=createGedStorage({bucket:process.env.REPORTS_BUCKET,table:pr
 export function createReportsRouter(db=storage,ged=gedStorage,files=ged===gedStorage?reportStorage:ged){
   const router=Router();
   router.use((req,res,next)=>{req.reportCompany=empresaIdFrom(req);if(!req.reportCompany)throw httpError(400,'Selecione uma empresa.');next();});
-  async function report(req,filters){const id=req.reportCompany;const [empresa,workers,fichas]=await Promise.all([db.get('empresa',id),db.list('trabalhador',id),db.list('ficha',id)]);if(!empresa)throw httpError(404,'Empresa não encontrada.');return buildReport({empresa,workers,fichas,filters,actor:req.auth.sub});}
+  async function report(req,filters,forPdf=false){const id=req.reportCompany;const [empresa,workers,fichas]=await Promise.all([db.get('empresa',id),db.list('trabalhador',id),db.list('ficha',id)]);if(!empresa)throw httpError(404,'Empresa não encontrada.');const result=buildReport({empresa,workers,fichas,filters,actor:req.auth.sub});
+    if(forPdf)result.pdfOptions={logoDataUrl:empresa.logoDataUrl,inscricaoTipo:empresa.inscricaoTipo,actorLabel:req.auth.master?'Master':'Empresa'};
+    return result;
+  }
   router.get('/',async(req,res)=>{const result=await report(req,req.query);const page=Number(req.query.page||1);if(!Number.isSafeInteger(page)||page<1)throw httpError(400,'Página inválida.');const total=result.rows.length;ok(res,{...result,rows:result.rows.slice((page-1)*50,page*50),page,pages:Math.max(1,Math.ceil(total/50)),total});});
   router.get('/fichas',async(req,res)=>{const result=await report(req,req.query);ok(res,{items:[...new Map(result.rows.map(r=>[r.fichaId,{id:r.fichaId,numero:r.numero,trabalhadorId:r.trabalhadorId}])).values()],geradoEm:result.geradoEm});});
   async function save(req,bytes,format,extra={}){
@@ -19,7 +22,7 @@ export function createReportsRouter(db=storage,ged=gedStorage,files=ged===gedSto
     await files.saveBlob(path,bytes,type);const item=await db.create('relatorio_export',{empresaId:req.reportCompany,path,filename,actor:req.auth.sub,expiresAtEpoch:Math.floor(Date.now()/1000)+3600,size:bytes.length,...extra});
     await db.create('relatorio_audit',{empresaId:req.reportCompany,actor:req.auth.sub,action:'RELATORIO_GERADO',at:new Date().toISOString(),exportId:item.id,format,...extra});return {id:item.id,filename,size:bytes.length,...extra};
   }
-  router.post('/exportar',async(req,res)=>{const body=objectBody(req);if(!['pdf','xlsx'].includes(body.formato))throw httpError(400,'Formato inválido.');const result=await report(req,body.filters||{});if(result.rows.length>10000)throw httpError(413,'Há mais de 10.000 itens. Divida o relatório por período.');const bytes=body.formato==='pdf'?await reportPdf(result):await reportXlsx(result);ok(res,{arquivo:await save(req,bytes,body.formato,{itens:result.rows.length,filters:result.filters})});});
+  router.post('/exportar',async(req,res)=>{const body=objectBody(req);if(!['pdf','xlsx'].includes(body.formato))throw httpError(400,'Formato inválido.');const result=await report(req,body.filters||{},body.formato==='pdf');if(result.rows.length>10000)throw httpError(413,'Há mais de 10.000 itens. Divida o relatório por período.');const bytes=body.formato==='pdf'?await reportPdf(result,result.pdfOptions):await reportXlsx(result);ok(res,{arquivo:await save(req,bytes,body.formato,{itens:result.rows.length,filters:result.filters})});});
   router.post('/pacote',async(req,res)=>{
     const {ids}=objectBody(req);if(!Array.isArray(ids)||!ids.length||ids.length>25||new Set(ids).size!==ids.length)throw httpError(400,'Selecione de 1 a 25 fichas por parte.');
     const fichas=await Promise.all(ids.map(async id=>{const item=await db.get('ficha',textField(id,{field:'Ficha',required:true,max:128}));if(!item)throw httpError(404,'Ficha não encontrada. Atualize a consulta.');assertRecordAccess(req,item);return item;}));

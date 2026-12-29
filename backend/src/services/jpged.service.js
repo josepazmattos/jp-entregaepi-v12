@@ -131,7 +131,12 @@ export function createGedService({ged,store,validate=verifyCompanyCms,buildPdf=b
     if(!hash||receipt?.pdfHash!==hash||receipt.empresaId!==company)return pending;
     const version=Number(receipt.mappingVersion??0);
     if(!Number.isSafeInteger(version)||version<0)return pending;
-    if(mapping||version>0){
+    const differentCnpj=mapping?.sourceCnpj&&mapping.sourceCnpj!==mapping.destinationCnpj;
+    const automatic=version===0&&receipt.automaticMatch===true&&Number(receipt.routeVersion)===3&&
+      Number.isSafeInteger(receipt.v10EmpresaId)&&receipt.v10EmpresaId>0&&differentCnpj&&
+      receipt.linkVersion===mapping.version&&(receipt.status!=='synced'||receipt.cnpj===mapping.sourceCnpj);
+    if(receipt.automaticMatch===true&&!automatic)return {...pending,reason:syncReasons.get('V10_DESTINO_ALTERADO')};
+    if(!automatic&&(mapping||version>0)){
       const destination=Number(mapping?.destinationId);
       // Se a consulta à V10 falhou, pode não haver ID de destino para o erro.
       const verifyDestination=receipt.status==='synced'||receipt.v10EmpresaId!=null;
@@ -139,6 +144,7 @@ export function createGedService({ged,store,validate=verifyCompanyCms,buildPdf=b
          destination<1||(verifyDestination&&destination!==Number(receipt.v10EmpresaId))){
         return {...pending,reason:syncReasons.get('V10_DESTINO_ALTERADO')};
       }
+      if(receipt.status==='synced'&&differentCnpj)return {status:'blocked',reason:syncReasons.get('V10_EMPRESA_DIVERGENTE')};
     }
     if(receipt.status==='synced'){
       const date=Date.parse(receipt.syncedAt);
@@ -155,13 +161,14 @@ export function createGedService({ged,store,validate=verifyCompanyCms,buildPdf=b
     const fold=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
     const query=fold(search).trim(),enabled=process.env.V10_SYNC_ENABLED==='true';
     const mapping=enabled?await ged.get(company,'V10DEST','current'):null;
+    let related={};
     async function describe({path,evidencePath,pk,sk,...item}) {
       if(item.empresaId&&item.empresaId!==company)return null;
       const source=item.fichaId?(store.getFichaState?await store.getFichaState(item.fichaId):await store.get('ficha',item.fichaId)):null;
       if(source&&source.empresaId!==company)return null;
       const cancelled=Boolean(source?.canceladaEm||source?.excluidaEm||source?.status==='cancelada');
       if(cancelled&&!includeCancelled)return null;
-      const compactRevision=layouts.summary(await layouts.revision(company,item));
+      const compactRevision=layouts.summary(await layouts.revision(company,item,related.LAYOUT));
       if(cancelled)return {...item,compactRevision,cancelled:true};
       if(!enabled)return {...item,compactRevision};
       if(!source){
@@ -170,7 +177,7 @@ export function createGedService({ged,store,validate=verifyCompanyCms,buildPdf=b
       }
       const hash=compactRevision?.pdfHash||item.pdfHash;
       const [business,user]=await Promise.all(['SYNCV10','SYNCV10USER'].map(async type=>
-        destinationState(await ged.get(company,type,item.id),company,hash,mapping)));
+        destinationState(related[type]?related[type].get(item.id):await ged.get(company,type,item.id),company,hash,mapping)));
       const statuses=[business.status,user.status];
       const status=statuses.every(value=>value==='synced')?'synced':statuses.includes('pending')?'pending':'blocked';
       return {...item,compactRevision,v10Sync:{status,company:business,user}};
@@ -180,6 +187,12 @@ export function createGedService({ged,store,validate=verifyCompanyCms,buildPdf=b
       result=await ged.list(company,'DOC',cursor);cursor=result.cursor;
       const matches=result.items.filter(item=>!query||fold(String(item.trabalhadorNome)+' '+item.numero).includes(query));
       const items=[];
+      related={};
+      if(ged.related&&matches.length>=5){
+        const ids=matches.map(item=>item.id);
+        const types=enabled?['LAYOUT','SYNCV10','SYNCV10USER']:['LAYOUT'];
+        await Promise.all(types.map(async type=>{related[type]=await ged.related(company,type,ids);}));
+      }
       // Limite as leituras concorrentes e pule páginas que só contenham fichas canceladas.
       for(let i=0;i<matches.length;i+=12){
         items.push(...(await Promise.all(matches.slice(i,i+12).map(describe))).filter(Boolean));

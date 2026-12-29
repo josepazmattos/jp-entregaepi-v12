@@ -10,8 +10,8 @@ const fail = (message, code) => { throw httpError(409, message, code); };
 // A presentation revision is a NEW signed original. Never rewrite DOC, its
 // immutable PDF, the ficha, the biometric proof, or the original signing date.
 export function createLayoutService({ ged, store, certificate, confirmedContent, buildPdf, validate, vault, audit }) {
-  async function revision(company, document) {
-    const item = await ged.get(company, 'LAYOUT', document.id);
+  async function revision(company, document, page) {
+    const item = page ? page.get(document.id) : await ged.get(company, 'LAYOUT', document.id);
     if (item && (item.sourcePdfHash !== document.pdfHash || item.documentHash !== document.documentHash || !['compact-1',COMPACT_LAYOUT].includes(item.layoutVersion))) {
       fail('A versão de impressão não corresponde ao original preservado.', 'JPGED_INTEGRIDADE');
     }

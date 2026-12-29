@@ -10,7 +10,7 @@ let browser;
   browser=await chromium.launch({headless:true,args:['--no-sandbox'],...(process.env.JP_TEST_CHROMIUM?{executablePath:process.env.JP_TEST_CHROMIUM}:{})});
   for(const master of [true,false]){
     const context=await browser.newContext({viewport:{width:1440,height:1000}}),page=await context.newPage();
-    let revision=null,fail=true,updates=0,biometricCalls=0;const downloads=[],errors=[];
+    let revision=null,fail=true,updates=0,biometricCalls=0;const downloads=[],errors=[];let automatic=true,attempts=0,simulateRetry=false;
     page.on('pageerror',e=>errors.push(e.message));page.on('dialog',dialog=>dialog.accept());
     await context.addInitScript(()=>Object.defineProperty(navigator.permissions,'query',{value:async()=>({state:'granted'})}));
     const claims={sub:master?'master-synthetic':'client-synthetic',token_use:'id','cognito:groups':master?['MASTER']:[],'custom:empresa_id':'companyA',exp:Math.floor(Date.now()/1000)+3600,auth_time:Math.floor(Date.now()/1000)};
@@ -18,7 +18,13 @@ let browser;
       const req=route.request(),u=new URL(req.url()),answer=(body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)}),companyId=req.headers()['x-empresa-id'];
       if(u.hostname.startsWith('cognito-idp.'))return answer({AuthenticationResult:{IdToken:`header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.synthetic`,AccessToken:'synthetic',ExpiresIn:3600}});
       if(u.pathname==='/api/seguranca/status')return answer({ok:true,required:true,enrolled:true,verified:true});
-      if(u.pathname==='/api/jpged/v10/destino'){assert.equal(master,true);return answer({ok:true,eligible:false});}
+      if(u.pathname==='/api/jpged/v10/destino'){assert.equal(master,true);return answer({ok:true,eligible:!automatic,version:0});}
+      if(u.pathname==='/api/jpged/v10/destinos')return answer({ok:true,items:[]});
+      if(u.pathname==='/api/jpged/documentos'&&simulateRetry){
+        attempts++;
+        if(attempts===1)return answer({ok:false,error:'Falha de consulta'},503);
+        return answer({ok:true,items:[{...document,v10Sync:{status:'synced',company:{status:'synced'},user:{status:'synced'}}}]});
+      }
       if(u.pathname==='/auth/resolver')return answer({ok:true,username:'synthetic'});
       if(u.hostname==='127.0.0.1'){if(u.pathname==='/status')return route.abort('connectionrefused');biometricCalls++;throw Error('Unexpected native operation');}
       if(u.hostname.startsWith('jpged-documentos-'))return route.fulfill({status:200,contentType:'application/pdf',body:Buffer.from('%PDF SYNTHETIC')});
@@ -70,6 +76,28 @@ let browser;
     await page.locator('#jpgedHistory').uncheck();
     await page.waitForSelector('[data-jpged="cancelada"]',{state:'detached'});
     await page.waitForSelector('[data-jpged="doc"]');
+    // Simula a passagem do tempo somente para a retentativa do JPGED.
+    await page.evaluate(()=>{
+      const native=window.setTimeout;
+      window.setTimeout=(fn,delay,...args)=>native(fn,delay>=30000&&String(fn).includes('jpgedPollAttempt')?200:delay,...args);
+      jpgedItems[0].v10Sync.status='blocked';renderJpged();scheduleJpgedRefresh(jpgedGeneration);
+    });
+    simulateRetry=true;
+    await page.waitForSelector('#jpgedPollWarning');
+    await page.waitForSelector('#jpgedPollWarning',{state:'detached'});
+    assert.equal(attempts,2);assert.equal(await page.locator('.jp-v10-synced').count(),2);
+    simulateRetry=false;
+    if(master){
+      automatic=false;
+      await page.evaluate(()=>loadJpged());await page.waitForSelector('#jpgedDestinationQuery');
+      await page.locator('#jpgedSearch').fill('TESTE');
+      await page.waitForFunction(()=>document.getElementById('jpgedSearch').value==='TESTE');
+      await page.waitForTimeout(500);
+      await page.keyboard.type('-001');
+      assert.equal(await page.locator('#jpgedSearch').inputValue(),'TESTE-001');
+      assert.equal(await page.locator('#jpgedDestinationQuery').inputValue(),'');
+      automatic=true;
+    }
     if(master){await page.selectOption('#empresaAtivaSelect','companyB');await page.waitForFunction(()=>document.getElementById('jpgedList').textContent.includes('Nenhum documento'));assert.equal(await page.locator('[data-jpged]').count(),0);}
     else{await page.setViewportSize({width:390,height:844});await page.evaluate(()=>setSidebarOpen(false));await page.waitForFunction(()=>document.getElementById('primarySidebar').getBoundingClientRect().right<=1);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.screenshot({path:path.join(output,'layout-cliente-mobile.png'),fullPage:true});}
     assert.deepEqual(errors,[]);await context.close();

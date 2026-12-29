@@ -1,4 +1,4 @@
-(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={masterMfaRequired:true,version:"12.12.12",appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
+(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={masterMfaRequired:true,version:"12.12.13",appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
 const $=id=>document.getElementById(id), tokenKey="jp-v12-auth", rememberedUserKey="jp-v12-remembered-user", activeCompanyKey="jp-v12-active-company";
 const appAssetBase=document.currentScript?.src?new URL('.',document.currentScript.src).href:(window.JP_CONFIG.appBasePath||'/EntregaEPI/').replace(/\/?$/, '/')+'assets/';
 let sessionGeneration=0,companyGeneration=0,authAttempt=0,importAttempt=0,logoCreateGeneration=0,logoEditGeneration=0;let lastSessionUsername="";let cache={empresas:[],trabalhadores:[],epis:[],fichas:[]};let activeEmpresaId=sessionStorage.getItem(activeCompanyKey)||"";
@@ -416,6 +416,46 @@ function renderEntregaOptions(preserveWorker=false){
   if(tsel){const selected=tsel.value,workers=cache.trabalhadores.filter(t=>(!t.empresaId||String(t.empresaId)===String(activeEmpresaId))&&(devolucao||t.status!=='Inativo'||((preserveWorker||entregaItems.length)&&t.id===selected)));tsel.innerHTML=workers.map(t=>`<option value="${escapeHtml(t.id)}">${escapeHtml(t.nomeCompleto||t.nome||"Trabalhador")}${t.status==='Inativo'?' · Inativo':''}</option>`).join("");if(workers.some(t=>t.id===selected))tsel.value=selected;tsel.disabled=!activeEmpresaId||!workers.length||entregaItems.length>0||entregaSaving;}
   if(esel){const selected=esel.value;esel.innerHTML='<option value="">Selecione um equipamento</option>'+cache.epis.map(e=>`<option value="${escapeHtml(e.id)}">${escapeHtml(equipmentDescription(e)+" - "+equipmentLabel(e))}</option>`).join("");esel.value=cache.epis.some(e=>e.id===selected)?selected:"";}
   renderEntregaDraft();updateDeliveryClassification();window.JP_UNIDADES?.workerChanged("delivery");
+}
+// Identificar a emissão antes do POST. Se a resposta se perder, a mesma aba
+// conserva somente uma chave opaca e o UUID do recibo, inclusive após recarregar.
+async function sendDelivery(flow,payload){
+  const session=sessionGeneration,company=companyGeneration,empresaId=activeEmpresaId;
+  const sub=getAuth()?.payload?.sub;
+  if(!sub)throw Object.assign(new Error("Entre novamente para registrar a entrega."),{status:401});
+  const {trabalhadorId,itens,tipo,data,kitId,kitVersion,itensConferidos,unidadeId,unidadeVersao,modeloFicha}=payload;
+  const identity=JSON.stringify({flow,sub,empresaId,trabalhadorId,itens,tipo,data,kitId,kitVersion,itensConferidos,unidadeId,unidadeVersao,modeloFicha});
+  const bytes=await window.crypto.subtle.digest("SHA-256",new TextEncoder().encode(identity));
+  const key="jp-v12-entrega-"+Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
+  if(session!==sessionGeneration||company!==companyGeneration||empresaId!==activeEmpresaId||sub!==getAuth()?.payload?.sub){
+    throw Object.assign(new Error("A sessão ou a empresa mudou. Confira a entrega antes de continuar."),{code:"SESSION_CHANGED"});
+  }
+  let requestId=sessionStorage.getItem(key);
+  if(!requestId){
+    requestId=createRequestId();
+    try{sessionStorage.setItem(key,requestId);}
+    catch{throw new Error("O navegador não pôde guardar a tentativa. Libere espaço antes de gerar a ficha.");}
+  }
+  let item;
+  try{
+    const result=ensureSuccess(await api("/api/fichas",{method:"POST",body:JSON.stringify({...payload,requestId})}),"Não foi possível gerar a ficha de EPI.");
+    item=result.body?.item;
+    if(!item?.id)throw new Error("Confirmação incompleta.");
+  }catch(error){
+    if(error.code==="SESSION_CHANGED"||(error.status>=400&&error.status<500))throw error;
+    throw new Error("Não foi possível confirmar a gravação. Consulte Fichas de EPI. Se precisar repetir, use os mesmos dados nesta aba.");
+  }
+  // Só uma confirmação válida libera outra entrega igual e intencional.
+  sessionStorage.removeItem(key);
+  return item;
+}
+function showConfirmedDelivery(item,error){
+  if(error.status===401||error.code==="SESSION_CHANGED")throw error;
+  if(item.empresaId===activeEmpresaId&&!cache.fichas.some(f=>f.id===item.id)){
+    cache.fichas.unshift(item);renderFichas();renderOverview();
+  }
+  goScreen("fichas");
+  handleAppError(new Error("Ficha "+(item.numero||item.id)+" gerada. Não foi possível atualizar a lista. Clique em Atualizar antes de gerar outra ficha."));
 }
 function clearEntregaDraft(){
   entregaItems=[];entregaDraftWorker="";entregaDraftCompany="";entregaSaving=false;
@@ -1237,10 +1277,13 @@ $("entregaForm").addEventListener("submit",async event=>{
       ...window.JP_FICHA.createSnapshot(empresa,trabalhador,itens),
       itens:itens.map(({epiId,quantidade,tipoMovimentacao,enquadramento})=>({epiId,quantidade,tipoMovimentacao,enquadramento}))
     };
-    const created=ensureSuccess(await api("/api/fichas",{method:"POST",body:JSON.stringify(payload)}),"Não foi possível gerar a ficha de EPI.");
-    if(generation===sessionGeneration&&company===companyGeneration)window.JP_OCORRENCIAS?.linkReplacement(created.body.item);
+    const created=await sendDelivery("entrega",payload);
+    if(generation!==sessionGeneration||company!==companyGeneration)return;
+    window.JP_OCORRENCIAS?.linkReplacement(created);
     clearEntregaDraft();entregaSaving=true;renderEntregaDraft();$("entregaEpi").value="";$("entregaQuantidade").value="1";
-    await refreshAll();if(generation!==sessionGeneration||company!==companyGeneration)return;goScreen("fichas");
+    try{await refreshAll();}
+    catch(error){if(generation===sessionGeneration&&company===companyGeneration)showConfirmedDelivery(created,error);return;}
+    if(generation!==sessionGeneration||company!==companyGeneration)return;goScreen("fichas");
   }catch(error){if(generation===sessionGeneration&&company===companyGeneration)handleAppError(error);}finally{if(generation===sessionGeneration&&company===companyGeneration){button.disabled=false;entregaSaving=false;renderEntregaDraft();}}
 });
 $("logoutButton").addEventListener("click",()=>{sessionStorage.removeItem(tokenKey);showLogin(true)});$("refreshButton").addEventListener("click",()=>refreshAllSafe());
