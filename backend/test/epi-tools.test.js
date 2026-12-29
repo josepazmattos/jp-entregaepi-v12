@@ -22,11 +22,41 @@ const epi={id:'E',nomeCurto:'Óculos de segurança',ca:'123',fabricante:'EXEMPLO
 function ficha(id='F',extra={}){return {id,...buildFicha({empresaId:'A',empresa:company,trabalhador:worker,items:[{requested:{quantidade:2,tamanho:'G'},epi}],body:{data:'05/11/2026'},actor:'test'}),numero:'EPI-'+id,...extra};}
 
 test('ficha revisada preserva snapshots e termo anterior sem inventar orientação',()=>{
- const f=ficha();assert.equal(f.empresaSnapshot.endereco,company.endereco);assert.equal(f.trabalhadorSnapshot.setor,'Fibra');assert.equal(f.itens[0].tamanho,'G');assert.equal(f.modeloFicha.termoResponsabilidade,TERMO_ATUAL);assert.equal(f.orientacao.confirmada,false);
+ const f=ficha();assert.equal(f.empresaSnapshot.endereco,company.endereco);assert.equal(f.trabalhadorSnapshot.setor,'Fibra');assert.equal(f.itens[0].tamanho,'G');assert.equal(f.modeloFicha.termoResponsabilidade,TERMO_ATUAL);assert.ok(!Object.hasOwn(f,'orientacao'));
  assert.match(TERMO_ATUAL,/art. 462/);assert.doesNotMatch(TERMO_ATUAL,/palestra realizada|ensejadora da rescisão/);
  const hash=documentHash(f);f.orientacao={confirmada:true,data:'05/11/2026',responsavel:'INSTRUTOR SINTÉTICO'};assert.notEqual(documentHash(f),hash);
  const legacy={id:'old',modeloFicha:{id:'JP-DOCX-11.10.6',termoResponsabilidade:TERMO_APROVADO}};assert.equal(legacy.modeloFicha.termoResponsabilidade,TERMO_APROVADO);
- assert.throws(()=>buildFicha({empresaId:'A',empresa:company,trabalhador:worker,items:[{requested:{},epi}],body:{orientacao:{confirmada:true}},actor:'test'}),/data da orientação/);
+ for(const orientacao of [{confirmada:false},{confirmada:true},f.orientacao]){
+  const nova=buildFicha({empresaId:'A',empresa:company,trabalhador:worker,items:[{requested:{},epi}],body:{orientacao},actor:'test'});
+  assert.ok(!Object.hasOwn(nova,'orientacao'));
+ }
+});
+test('relatório e Excel exibem orientação apenas quando há registro histórico confirmado',async()=>{
+ const nova=ficha('ATUAL'),antiga=ficha('ANTIGA',{orientacao:{confirmada:false}});
+ const historica=ficha('HIST',{orientacao:{confirmada:true,data:'04/11/2026',responsavel:'INSTRUTOR',referencia:'REF1'}});
+ const hash=documentHash(historica);
+ async function exportar(fichas){
+  const report=buildReport({empresa:company,workers:[worker],fichas});
+  for(const row of report.rows){
+   assert.doesNotMatch(row.pendencias.join(' '),/orienta|treinamento/i);
+   if(row.fichaId!=='HIST')assert.ok(!Object.hasOwn(row,'orientacao'));
+  }
+  const book=new ExcelJS.Workbook();await book.xlsx.load(await reportXlsx(report));
+  const sheet=book.getWorksheet('Movimentações');
+  const headers=Array.from({length:sheet.columnCount},(_,i)=>sheet.getRow(1).getCell(i+1).value);
+  return {report,sheet,headers};
+ }
+ const atual=await exportar([nova,antiga]);
+ assert.ok(!atual.headers.includes('Orientação'));
+ assert.ok(atual.headers.includes('Relação de entrega rápida'));
+ const misto=await exportar([nova,antiga,historica]);
+ const coluna=misto.headers.indexOf('Orientação')+1;
+ assert.ok(coluna>0);
+ misto.report.rows.forEach((row,i)=>{
+  const valor=misto.sheet.getRow(i+2).getCell(coluna).value??'';
+  assert.equal(valor,row.fichaId==='HIST'?'Registrada em 04/11/2026 por INSTRUTOR · Referência: REF1':'');
+ });
+ assert.equal(documentHash(historica),hash);
 });
 test('relatório pesquisa todo histórico, separa movimentos, canceladas, duplicidades e inativos',()=>{
  const fs=Array.from({length:56},(_,i)=>ficha('F'+i,{data:`${String(i%28+1).padStart(2,'0')}/10/2026`,itens:[{epiId:'E',epiNome:i===55?'Luva especial':'Óculos',ca:'123',quantidade:2,tipoMovimentacao:i===54?'Devolução':'Entrega'}]}));fs[0].status='cancelada';

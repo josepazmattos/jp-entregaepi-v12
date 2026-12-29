@@ -84,19 +84,8 @@ export function buildFicha({ empresaId, empresa, trabalhador, items, body, actor
       throw httpError(400, 'O Termo de Responsabilidade diverge do modelo atual. Atualize o aplicativo para emitir a ficha.', 'TERMO_FICHA_DIVERGENTE');
     }
   }
-  const orientacao = {confirmada:false};
-  if(body.orientacao != null) {
-    if(typeof body.orientacao !== 'object' || Array.isArray(body.orientacao) || typeof body.orientacao.confirmada !== 'boolean') throw httpError(400,'Orientação inválida.');
-    if(body.orientacao.confirmada) {
-      orientacao.confirmada=true;
-      if(!body.orientacao.data) throw httpError(400,'Informe a data da orientação.');
-      orientacao.data=fichaDate(body.orientacao.data);
-      orientacao.responsavel=textField(body.orientacao.responsavel,{required:true,field:'Responsável pela orientação',max:200});
-      orientacao.referencia=textField(body.orientacao.referencia,{field:'Referência da orientação',max:400});
-    }
-  }
+  // Ignore a orientação enviada por versões antigas. Somente fichas históricas conservam esse registro.
   return {
-    orientacao,
     numero: `EPI-${new Date().getFullYear()}-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 8).toUpperCase()}`,
     empresaId,
     trabalhadorId: trabalhador.id,

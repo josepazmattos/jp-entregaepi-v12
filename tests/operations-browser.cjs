@@ -94,9 +94,9 @@ let browser,context,page,match=false,signWrites=0,errors=[],imageData,captureSta
  await page.evaluate(()=>goScreen('entrega'));await page.locator('#entregaTrabalhador').selectOption(worker.id);await page.locator('#entregaEpi').selectOption(epi.id);await page.locator('#entregaForm button[type=submit]').click();await page.waitForSelector('.ficha-row');const ficha=(await store.list('ficha',company.id))[0];assert.equal(ficha.itens[0].epiDescricao,'CAPACETE DE SEGURANÇA');assert.equal(await page.getByRole('button',{name:/Visualizar/}).count(),0);assert.equal(await page.locator(`[data-delete-ficha="${ficha.id}"]`).count(),1);await page.screenshot({path:path.join(output,'03-fichas.png'),fullPage:true});pass('Gerar ficha mantém um documento por linha com Imprimir, Excluir e situação');
  const popupPromise=context.waitForEvent('page');await page.locator(`[data-ficha-id="${ficha.id}"]`).click();const popup=await popupPromise;await popup.waitForSelector('#signDocument');assert.ok(await popup.locator('main.sheet img').evaluateAll(imgs=>imgs.some(img=>img.src.endsWith('/assets/logo-jp.png')&&img.complete&&img.naturalWidth>0)));assert.equal(await popup.locator('main.sheet img[src*="logo-entregaepi"]').count(),0);pass('Ficha usa a marca de impressão sem herdar o logo branco da tela de acesso');async function chooseDigital(preview){
    await preview.locator('#signDocument').click();
-   assert.equal(await preview.locator('#chooseDigital').isDisabled(),true);
-   await preview.locator('#signatureAcceptance').check();
-   await preview.locator('#chooseDigital').click();
+   await preview.locator('#verifyFingerprint:enabled').waitFor();
+   assert.equal(await preview.locator('#signatureAcceptance,#chooseDigital').count(),0);
+   assert.match(await preview.locator('dialog[open] .signing-action').innerText(),/Capturar e assinar/);
  }
  const openStarted=performance.now();await chooseDigital(popup);await popup.waitForSelector('#verifyFingerprint');report.timings.openSignatureMs=Math.round(performance.now()-openStarted);assert.equal(await popup.locator('#operationFinger option').count(),1);
  denyPreparation=true;await popup.locator('#verifyFingerprint').click();await popup.waitForFunction(()=>document.querySelector('.dialog-message')?.textContent.includes('Preparação recusada'));assert.equal(readerVerifications,0);assert.equal(signWrites,0);denyPreparation=false;pass('Preparação recusada no servidor não inicia captura nem grava assinatura');

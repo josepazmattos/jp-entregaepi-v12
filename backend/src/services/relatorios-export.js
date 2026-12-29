@@ -12,9 +12,10 @@ const visibleFilters=filters=>Object.entries(filters).filter(([,v])=>v!==''&&v!=
 const display=x=>Array.isArray(x)?x.join('; '):x==null||x===''?'Não informado':x;
 export async function reportXlsx(report){
   const book=new ExcelJS.Workbook();book.creator='JP EntregaEPI';
-  const sheet=book.addWorksheet('Movimentações');sheet.columns=COLUMNS.map(([key,header])=>({key,header,width:['equipamento','pendencias','nome','orientacao'].includes(key)?45:24}));
-  for(const row of report.rows)sheet.addRow(Object.fromEntries(COLUMNS.map(([key])=>[key,display(row[key])])));
-  sheet.views=[{state:'frozen',ySplit:1}];sheet.autoFilter={from:{row:1,column:1},to:{row:Math.max(1,sheet.rowCount),column:COLUMNS.length}};
+  const columns=report.rows.some(row=>row.orientacao) ? COLUMNS : COLUMNS.filter(([key])=>key!=='orientacao');
+  const sheet=book.addWorksheet('Movimentações');sheet.columns=columns.map(([key,header])=>({key,header,width:['equipamento','pendencias','nome','orientacao'].includes(key)?45:24}));
+  for(const row of report.rows)sheet.addRow(Object.fromEntries(columns.map(([key])=>[key,key==='orientacao' ? (row[key]||'') : display(row[key])])));
+  sheet.views=[{state:'frozen',ySplit:1}];sheet.autoFilter={from:{row:1,column:1},to:{row:Math.max(1,sheet.rowCount),column:columns.length}};
   sheet.getRow(1).font={bold:true,color:{argb:'FFFFFFFF'}};sheet.getRow(1).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF12613F'}};
   const meta=book.addWorksheet('Resumo e filtros');meta.columns=[{width:36},{width:100}];
   meta.addRows([['Relatório analítico de EPI',report.empresa.nome],['CNPJ/CAEPF',report.empresa.cnpj],['Emissão',report.geradoEm],['Emitido por',report.geradoPor],['Totais','Excluem fichas canceladas nas quantidades. Não comprovam por si só recebimento.'],...Object.entries(report.summary).map(([k,v])=>[labels[k]||k,v]),['Filtros aplicados',''],...visibleFilters(report.filters)]);

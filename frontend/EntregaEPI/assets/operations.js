@@ -399,25 +399,28 @@ async function certifyConfirmedSignature(item,ficha,preview,dialog,context){
     else handleAppError(new Error(message));
   }
 }
-function renderBiometricDialog(dialog,worker,ficha,acceptance={}){
+function renderBiometricDialog(dialog,worker,ficha){
   const preview=dialog.ownerDocument.defaultView;
+  const face=dialog.querySelector('#chooseFacial');
   const context=operationContext(),content=dialog.querySelector('.dialog-content'),entries=Object.keys(worker.biometrias||{}),kind=ficha?'verify':'enroll';
   const fingers=ficha?window.JP_BIOMETRIA.FINGERS.filter(x=>entries.includes(x[0])):window.JP_BIOMETRIA.FINGERS;
   const company=cache.empresas.find(x=>String(x.id)===String(activeEmpresaId));
-  content.innerHTML=`<p><strong>${escapeHtml(company?.nome||'Empresa selecionada')}</strong>${ficha?'<br>Ficha: '+escapeHtml(ficha.numero||ficha.id):''}</p>${ficha?'':'<div class="bio-gallery" aria-live="polite"></div>'}<div class="bio-summary">${entries.length?entries.map(code=>'<span>'+escapeHtml(fingerLabel(code))+' cadastrado</span>').join(''):'<span>Nenhuma digital cadastrada</span>'}</div><label for="operationFinger">Dedo utilizado</label><select id="operationFinger">${fingers.map(([code,label])=>`<option value="${code}">${label}</option>`).join('')}</select><p>${ficha?'A digital será comparada com o cadastro deste dedo. A assinatura só será concluída se houver correspondência.':'Selecione o dedo e posicione-o no leitor quando a luz acender. O cadastro ficará vinculado a este trabalhador e à empresa, disponível para as próximas entregas.'}</p>`;
+  content.innerHTML=`<p><strong>${escapeHtml(company?.nome||'Empresa selecionada')}</strong>${ficha?'<br>Ficha: '+escapeHtml(ficha.numero||ficha.id):''}</p>${ficha?'':'<div class="bio-gallery" aria-live="polite"></div>'}<div class="bio-summary">${entries.length?entries.map(code=>'<span>'+escapeHtml(fingerLabel(code))+' cadastrado</span>').join(''):'<span>Nenhuma digital cadastrada</span>'}</div><label for="operationFinger">Dedo utilizado</label><select id="operationFinger">${fingers.map(([code,label])=>`<option value="${code}">${label}</option>`).join('')}</select><p>${ficha?'Posicione o dedo no leitor quando a luz acender.':'Selecione o dedo e posicione-o no leitor quando a luz acender. O cadastro ficará vinculado a este trabalhador e à empresa, disponível para as próximas entregas.'}</p>`;
   const button=dialog.ownerDocument.createElement('button');button.type='button';button.className='btn btn-primary';button.id=ficha?'verifyFingerprint':'enrollFingerprint';button.textContent=ficha?'Capturar e assinar':'Cadastrar digital';dialog.querySelector('.dialog-actions').prepend(button);
   if(window.JP_BIOMETRIA.platformSupport()===false){button.disabled=true;content.querySelector('select').disabled=true;dialogMessage(dialog,window.JP_BIOMETRIA.failure('BIO_PLATFORM').message);return;}
-  if(ficha&&!entries.length){button.disabled=true;content.querySelector('select').disabled=true;dialogMessage(dialog,'Cadastre uma digital em Trabalhadores → Digitais antes de assinar.','error');return;}
+  if(ficha&&!fingers.length){button.disabled=true;content.querySelector('select').disabled=true;dialogMessage(dialog,'Cadastre uma digital em Trabalhadores → Digitais antes de assinar.','error');return;}
   if(!ficha)content.querySelector('.bio-summary').remove();
+  else showSigningAction(content,ficha);
   let completedBody=null;
   if(!ficha)content.querySelector('select').onchange=()=>{if(!completedBody&&!content.querySelector('select').disabled){button.disabled=false;button.textContent='Cadastrar digital';}};
   button.onclick=async()=>{
-    if(button.disabled)return;
+    if(button.disabled||!dialog.open||!dialog.isConnected||preview.closed)return;
     const fingerCode=content.querySelector('select').value;
     if(!ficha&&entries.includes(fingerCode)&&!dialog.ownerDocument.defaultView.confirm('Substituir o cadastro do '+fingerLabel(fingerCode)+' deste trabalhador?'))return;
     const controller=new AbortController();operationControllers.add(controller);
     const abort=()=>controller.abort();dialog.addEventListener('close',abort,{once:true});
     button.disabled=true;content.querySelector('select').disabled=true;
+    if(face)face.disabled=true;
     try{
       assertOperationContext(context);
       if(!completedBody){
@@ -428,6 +431,8 @@ function renderBiometricDialog(dialog,worker,ficha,acceptance={}){
         if(!ficha&&!status.enrollmentImageAvailable){const error=new Error('O JP Biometria deste computador precisa ser atualizado para recadastrar com imagem. Instale a atualização abaixo e tente novamente. A digital anterior foi preservada.');error.code='BIO_AGENT_IMAGE_UPDATE';throw error;}
         if(ficha&&!status.documentHashAvailable)throw new Error('Atualize o JP Biometria para confirmar o conteúdo completo da ficha.');
         if(!status.verificationAvailable)throw new Error('Atualize o JP Biometria para cadastrar e comparar digitais.');
+        if(controller.signal.aborted||!dialog.open||!dialog.isConnected||preview.closed)return;
+        const acceptance=signatureAcceptanceForCapture(ficha);
         const start=ensureSuccess(await api(base+'/biometria/desafio',{method:'POST',body:JSON.stringify({fingerCode,...acceptance,...(ficha&&status.devicePublicKey?{devicePublicKey:status.devicePublicKey}:{})}),signal:controller.signal}));assertOperationContext(context);
         dialogMessage(dialog,'Posicione o '+fingerLabel(fingerCode).toLocaleLowerCase('pt-BR')+' no leitor. Aguarde a captura e a conferência.');
         const response=await client.biometric(start.body.challenge,{signal:controller.signal});assertOperationContext(context);
@@ -465,14 +470,14 @@ function renderBiometricDialog(dialog,worker,ficha,acceptance={}){
       button.textContent=completedBody?'Tentar salvar novamente':ficha?'Capturar e assinar':'Cadastrar digital';button.disabled=false;
     }finally{
       operationControllers.delete(controller);dialog.removeEventListener('close',abort);
-      if(!completedBody)content.querySelector('select').disabled=false;
+      if(!completedBody){content.querySelector('select').disabled=false;if(face)face.disabled=false;}
     }
   };
 }
-function printToolbarCSS(){return `.print-toolbar{position:sticky;top:0;display:flex;gap:12px;align-items:center;justify-content:center;padding:14px;background:#f0f6f2;border-bottom:1px solid #d6e3db;font:14px Arial,sans-serif;margin-bottom:18px;z-index:2;flex-wrap:wrap}.print-toolbar button,.jp-dialog button{border:1px solid #c6d8cd;border-radius:8px;padding:12px 16px;background:#fff;color:#174c35;cursor:pointer;font-weight:bold}.print-toolbar button.primary,.jp-dialog .btn-primary{background:#078448;color:white}.print-toolbar button:disabled{opacity:.55;cursor:default}.jp-dialog{border:0;border-radius:16px;padding:28px;width:min(660px,90vw);max-height:90vh;font:15px/1.5 Arial,sans-serif;color:#183d31}.jp-dialog::backdrop{background:#173a2c88}.jp-dialog select{display:block;width:100%;padding:12px;border:1px solid #c4d8cd;border-radius:8px;margin:8px 0}.jp-dialog .dialog-actions{display:flex;gap:12px;margin-top:20px;flex-wrap:wrap}.jp-dialog .dialog-message{margin-top:16px;white-space:pre-line}.jp-dialog .error{color:#a23126}.bio-summary{display:flex;gap:8px;flex-wrap:wrap;font-size:12px}.bio-summary span{background:#eaf4ed;border-radius:12px;padding:5px 9px}.jp-dialog{box-sizing:border-box;max-height:calc(100dvh - 32px);overflow:auto;overflow-wrap:anywhere}.jp-dialog select{box-sizing:border-box;font:inherit;font-size:16px;min-height:44px}.print-toolbar button,.jp-dialog button{min-height:44px;max-width:100%;white-space:normal}.print-toolbar span{overflow-wrap:anywhere}@media screen and (max-width:520px){.jp-dialog{padding:18px;width:calc(100% - 24px)}.print-toolbar{padding:12px;gap:8px}.print-toolbar span{flex-basis:100%;text-align:center}}@media screen and (max-height:500px){.print-toolbar{position:static}}@media print{.print-toolbar,.jp-dialog{display:none!important}body{padding:0!important}}`;}
+function printToolbarCSS(){return `.print-toolbar{position:sticky;top:0;display:flex;gap:12px;align-items:center;justify-content:center;padding:14px;background:#f0f6f2;border-bottom:1px solid #d6e3db;font:14px Arial,sans-serif;margin-bottom:18px;z-index:2;flex-wrap:wrap}.print-toolbar button,.jp-dialog button{border:1px solid #c6d8cd;border-radius:8px;padding:12px 16px;background:#fff;color:#174c35;cursor:pointer;font-weight:bold}.print-toolbar button.primary,.jp-dialog .btn-primary{background:#078448;color:white}.jp-dialog .signing-action{margin:14px 0 0;color:#194934;font-size:14px;line-height:1.45}.print-toolbar button:disabled{opacity:.55;cursor:default}.jp-dialog{border:0;border-radius:16px;padding:28px;width:min(660px,90vw);max-height:90vh;font:15px/1.5 Arial,sans-serif;color:#183d31}.jp-dialog::backdrop{background:#173a2c88}.jp-dialog select{display:block;width:100%;padding:12px;border:1px solid #c4d8cd;border-radius:8px;margin:8px 0}.jp-dialog .dialog-actions{display:flex;gap:12px;margin-top:20px;flex-wrap:wrap}.jp-dialog .dialog-message{margin-top:16px;white-space:pre-line}.jp-dialog .error{color:#a23126}.bio-summary{display:flex;gap:8px;flex-wrap:wrap;font-size:12px}.bio-summary span{background:#eaf4ed;border-radius:12px;padding:5px 9px}.jp-dialog{box-sizing:border-box;max-height:calc(100dvh - 32px);overflow:auto;overflow-wrap:anywhere}.jp-dialog select{box-sizing:border-box;font:inherit;font-size:16px;min-height:44px}.print-toolbar button,.jp-dialog button{min-height:44px;max-width:100%;white-space:normal}.print-toolbar span{overflow-wrap:anywhere}@media screen and (max-width:520px){.jp-dialog{padding:18px;width:calc(100% - 24px)}.print-toolbar{padding:12px;gap:8px}.print-toolbar span{flex-basis:100%;text-align:center}}@media screen and (max-height:500px){.print-toolbar{position:static}}@media print{.print-toolbar,.jp-dialog{display:none!important}body{padding:0!important}}`;}
 function setupPrintWindow(preview,ficha,context){
   const doc=preview.document,style=doc.createElement('style');style.textContent=printToolbarCSS();doc.head.appendChild(style);
-  const toolbar=doc.createElement('div');toolbar.className='print-toolbar';toolbar.innerHTML='<span id="printSignatureStatus"></span><button id="signDocument" class="primary" type="button">Confirmar movimentações e assinar</button><button id="certifyDocument" type="button" hidden>Certificar documento</button><button id="downloadOriginal" type="button" hidden>Baixar PDF original</button><button id="printDocument" type="button">Imprimir</button>';doc.body.prepend(toolbar);
+  const toolbar=doc.createElement('div');toolbar.className='print-toolbar';toolbar.innerHTML='<span id="printSignatureStatus"></span><button id="signDocument" class="primary" type="button">Assinar ficha</button><button id="certifyDocument" type="button" hidden>Certificar documento</button><button id="downloadOriginal" type="button" hidden>Baixar PDF original</button><button id="printDocument" type="button">Imprimir</button>';doc.body.prepend(toolbar);
   const printButton=toolbar.querySelector('#printDocument');
   printButton.onclick=async()=>{
     if(printButton.disabled)return;
@@ -511,7 +516,7 @@ function setupPrintWindow(preview,ficha,context){
       if(!current||!canSignFicha(current)){if(current)updatePrintWindow(preview,current);throw new Error('Esta ficha não está pendente. Confira a situação atual.');}
       if(!worker)throw new Error('Cadastro do trabalhador não localizado.');
       updatePrintWindow(preview,current);
-      renderSignatureChoice(preview,worker,current,result.body.facial);
+      renderSignatureCapture(preview,worker,current,result.body.facial);
     }catch(error){toolbar.querySelector('#printSignatureStatus').textContent=error.message;}finally{preview.signingContextLoading=false;}
   };
   updatePrintWindow(preview,ficha);operationWindows.add(preview);preview.addEventListener('pagehide',()=>operationWindows.delete(preview),{once:true});
@@ -543,19 +548,41 @@ function createSignatureDialog(preview,title,worker){
   const close=()=>{if(dialog.open)dialog.close();};preview.addEventListener('pagehide',close,{once:true});
   dialog.addEventListener('close',()=>preview.removeEventListener('pagehide',close),{once:true});return dialog;
 }
-function renderSignatureChoice(preview,worker,ficha,facial){
-  const dialog=createSignatureDialog(preview,'Conferir ficha e escolher assinatura',worker),content=dialog.querySelector('.dialog-content');
-  const term=ficha.modeloFicha?.termoAssinatura;
-  content.innerHTML=`<p>Ficha <strong>${escapeHtml(ficha.numero||ficha.id)}</strong> gerada. Confira os itens, as quantidades e as datas na ficha antes de continuar.</p>${ficha.modeloFicha?.termoResponsabilidade?`<h3>Termo de Responsabilidade</h3><div style="white-space:pre-line">${escapeHtml(ficha.modeloFicha.termoResponsabilidade)}</div>`:''}${term?`<p class="signature-term">${escapeHtml(term)}</p><label style="display:flex;gap:12px;align-items:flex-start"><input id="signatureAcceptance" type="checkbox" style="width:24px;height:24px;flex:none"><span>Conferi a ficha e confirmo o termo acima.</span></label>`:'<p>Esta ficha usa um modelo anterior. A assinatura digital permanece disponível.</p>'}<p>Escolha uma forma de assinatura para esta ficha.</p>`;
-  const accept=content.querySelector('#signatureAcceptance');
-  const digital=dialog.ownerDocument.createElement('button'),face=dialog.ownerDocument.createElement('button');
-  digital.type=face.type='button';digital.className=face.className='btn btn-primary';digital.textContent='1 · Biometria Digital';face.textContent='2 · Biometria Facial';digital.id='chooseDigital';face.id='chooseFacial';
-  dialog.querySelector('.dialog-actions').prepend(digital,face);
-  const ready=()=>{digital.disabled=Boolean(term&&!accept.checked);face.disabled=Boolean(!term||!facial?.enabled||!accept?.checked);};ready();if(accept)accept.onchange=ready;
-  if(!facial?.enabled){const info=dialog.ownerDocument.createElement('p');info.textContent='A opção facial está pausada. O Master pode consultar e ajustar a liberação em Biometria → Biometria facial.';content.append(info);}
-  const acceptance=()=>term?{aceiteTermo:true,termoAssinaturaId:ficha.modeloFicha.termoAssinaturaId}:{};
-  digital.onclick=()=>{if(digital.disabled)return;const body=acceptance();dialog.close();const next=createSignatureDialog(preview,'Assinar por biometria digital',worker);renderBiometricDialog(next,worker,ficha,body);};
-  face.onclick=()=>{if(face.disabled)return;const body=acceptance();dialog.close();renderFacialDialog(preview,worker,ficha,facial,body);};
+// Only the explicit capture action accepts the terms of the displayed receipt.
+// Opening the preview, switching methods and enrolling a face cannot accept it.
+function signatureAcceptanceForCapture(ficha){
+  const model=ficha?.modeloFicha;
+  if(!model?.termoAssinatura)return {};
+  if(!model.termoAssinaturaId)throw new Error('Não foi possível identificar o termo da ficha. Atualize a lista.');
+  return {aceiteTermo:true,termoAssinaturaId:model.termoAssinaturaId};
+}
+function showSigningAction(content,ficha){
+  if(!ficha?.modeloFicha?.termoAssinatura)return;
+  const hint=content.ownerDocument.createElement('p');
+  hint.className='signing-action';
+  hint.textContent='Ao clicar em “Capturar e assinar”, aceito os termos desta ficha e assino com minha biometria.';
+  content.append(hint);
+}
+function renderSignatureCapture(preview,worker,ficha,facial){
+  const faceAvailable=Boolean(ficha.modeloFicha?.termoAssinatura&&facial?.enabled);
+  const hasFinger=window.JP_BIOMETRIA.FINGERS.some(([code])=>worker.biometrias?.[code]);
+  if(faceAvailable&&facial.enrollment&&(!hasFinger||window.JP_BIOMETRIA.platformSupport()===false)){
+    renderFacialDialog(preview,worker,ficha,facial);
+    return;
+  }
+  const dialog=createSignatureDialog(preview,'Assinar ficha com digital',worker);
+  if(faceAvailable){
+    const face=dialog.ownerDocument.createElement('button');
+    face.type='button';face.className='btn btn-secondary';face.id='chooseFacial';
+    face.textContent=facial.enrollment?'Usar biometria facial':'Cadastrar rosto';
+    dialog.querySelector('.dialog-actions').prepend(face);
+    face.onclick=()=>{
+      if(face.disabled||!dialog.open||preview.closed)return;
+      dialog.close();
+      renderFacialDialog(preview,worker,ficha,facial);
+    };
+  }
+  renderBiometricDialog(dialog,worker,ficha);
 }
 function loadFacialWidget(preview){
   if(preview.JP_FACIAL_WIDGET)return Promise.resolve(preview.JP_FACIAL_WIDGET);
@@ -565,10 +592,11 @@ function loadFacialWidget(preview){
     const script=preview.document.createElement('script');script.src=facialAssetsBase+'facial-widget.js';script.onload=()=>preview.JP_FACIAL_WIDGET?resolve(preview.JP_FACIAL_WIDGET):reject(new Error('Componente facial indisponível.'));script.onerror=()=>{preview.facialWidgetLoading=null;reject(new Error('Não foi possível carregar a câmera. Confira a conexão.'));};preview.document.head.append(script);
   });return preview.facialWidgetLoading;
 }
-function renderFacialDialog(preview,worker,ficha,info,acceptance){
+function renderFacialDialog(preview,worker,ficha,info){
   const context=operationContext(),enroll=!info.enrollment,dialog=createSignatureDialog(preview,enroll?'Cadastrar rosto antes de assinar':'Assinar por biometria facial',worker),content=dialog.querySelector('.dialog-content');
   const base=enroll?'/api/trabalhadores/'+encodeURIComponent(worker.id):'/api/fichas/'+encodeURIComponent(ficha.id);
-  content.innerHTML=`<p>${enroll?'O responsável deve conferir a identidade do trabalhador. Este cadastro não assina a ficha; depois, confira a ficha e faça a captura de assinatura.':'A câmera fará a prova de vida e a comparação com o rosto cadastrado deste trabalhador.'}</p><details open><summary>Uso dos dados faciais</summary><p>A biometria é um dado pessoal sensível. A empresa identificada na ficha utiliza o rosto para confirmar a identidade e registrar a assinatura. O AWS Rekognition processa a captura. Imagens de referência e evidências ficam com acesso restrito, vinculadas ao cadastro e à ficha, conforme a política de conservação aplicável. O aplicativo não guarda o vídeo.</p><p>Você pode interromper e escolher a digital. Não se deve condicionar a entrega do EPI à captura facial. A verificação usa luzes coloridas; pessoas com fotossensibilidade podem escolher outra forma de confirmação. Para informações sobre tratamento, conservação e exercício de direitos, procure o responsável da empresa ou sac@jptreinamentos.com.br.</p></details><label style="display:flex;gap:12px;align-items:flex-start"><input id="facialNotice" type="checkbox" style="width:24px;height:24px;flex:none"><span>Li o aviso sobre o uso dos dados faciais.</span></label>${enroll?'<label style="display:flex;gap:12px;align-items:flex-start;margin-top:12px"><input id="facialIdentity" type="checkbox" style="width:24px;height:24px;flex:none"><span>Como responsável, conferi a identidade deste trabalhador.</span></label>':''}<p>Use boa iluminação, câmera frontal e internet. No celular, mantenha a tela na vertical.</p><div class="facial-mount"></div>`;
+  content.innerHTML=`<p>${enroll?'O responsável deve conferir a identidade do trabalhador. O cadastro do rosto não assina a ficha. Ao concluir, clique em Assinar ficha.':'A câmera fará a prova de vida e a comparação com o rosto cadastrado deste trabalhador.'}</p><details open><summary>Uso dos dados faciais</summary><p>A biometria é um dado pessoal sensível. A empresa identificada na ficha utiliza o rosto para confirmar a identidade e registrar a assinatura. O AWS Rekognition processa a captura. Imagens de referência e evidências ficam com acesso restrito, vinculadas ao cadastro e à ficha, conforme a política de conservação aplicável. O aplicativo não guarda o vídeo.</p><p>Você pode interromper e escolher a digital. Não se deve condicionar a entrega do EPI à captura facial. A verificação usa luzes coloridas; pessoas com fotossensibilidade podem escolher outra forma de confirmação. Para informações sobre tratamento, conservação e exercício de direitos, procure o responsável da empresa ou sac@jptreinamentos.com.br.</p></details><label style="display:flex;gap:12px;align-items:flex-start"><input id="facialNotice" type="checkbox" style="width:24px;height:24px;flex:none"><span>Li o aviso sobre o uso dos dados faciais.</span></label>${enroll?'<label style="display:flex;gap:12px;align-items:flex-start;margin-top:12px"><input id="facialIdentity" type="checkbox" style="width:24px;height:24px;flex:none"><span>Como responsável, conferi a identidade deste trabalhador.</span></label>':''}<p>Use boa iluminação, câmera frontal e internet. No celular, mantenha a tela na vertical.</p><div class="facial-mount"></div>`;
+  if(!enroll)showSigningAction(content,ficha);
   const button=dialog.ownerDocument.createElement('button');button.type='button';button.id='startFacial';button.className='btn btn-primary';button.textContent=enroll?'Cadastrar rosto':'Capturar e assinar';button.disabled=true;dialog.querySelector('.dialog-actions').prepend(button);
   const checks=[...content.querySelectorAll('input')],ready=()=>{button.disabled=checks.some(x=>!x.checked);};checks.forEach(x=>x.onchange=ready);
   let session=null,disposed=false,busy=false,finalizing=false,unmount=()=>{},controller=new AbortController();operationControllers.add(controller);
@@ -586,7 +614,7 @@ function renderFacialDialog(preview,worker,ficha,info,acceptance){
       for(let n=0;n<5;n++){result=await post('/facial/concluir',{attemptId:session.attemptId});if(!result.pending)break;await new Promise(r=>setTimeout(r,900));alive();}
       if(!result?.approved)throw new Error('A captura ainda não foi confirmada. Feche e confira a ficha antes de tentar novamente.');
       session=null;
-      if(enroll){if(result.item?.id!==worker.id)throw new Error('Cadastro não confirmado.');cache.trabalhadores=cache.trabalhadores.map(x=>x.id===worker.id?result.item:x);dialog.close();preview.document.getElementById('printSignatureStatus').textContent='Rosto cadastrado. Confira a ficha e escolha a assinatura facial para assiná-la.';}
+      if(enroll){if(result.item?.id!==worker.id)throw new Error('Cadastro não confirmado.');cache.trabalhadores=cache.trabalhadores.map(x=>x.id===worker.id?result.item:x);dialog.close();preview.document.getElementById('printSignatureStatus').textContent='Rosto cadastrado. Clique em Assinar ficha para iniciar a assinatura.';}
       else{
         if(result.item?.assinaturaBiometrica?.metodo!=='AWS_REKOGNITION_FACE_LIVENESS')throw new Error('Assinatura não confirmada.');
         await certifyConfirmedSignature(result.item,ficha,preview,dialog,context);
@@ -602,9 +630,10 @@ function renderFacialDialog(preview,worker,ficha,info,acceptance){
     }finally{busy=false;}
   };
   button.onclick=async()=>{
-    if(button.disabled||disposed)return;button.disabled=true;checks.forEach(x=>x.disabled=true);
+    if(button.disabled||disposed||!dialog.open||!dialog.isConnected||preview.closed||checks.some(x=>!x.checked))return;button.disabled=true;checks.forEach(x=>x.disabled=true);
     try{alive();if(!preview.isSecureContext||!preview.navigator.mediaDevices?.getUserMedia)throw new Error('Use HTTPS e um navegador com acesso à câmera.');
       const widget=await loadFacialWidget(preview);alive();
+      const acceptance=enroll?{}:signatureAcceptanceForCapture(ficha);
       const result=ensureSuccess(await api(base+'/facial/desafio',{method:'POST',body:JSON.stringify({requestId:createRequestId(),noticeId:info.noticeId,cienciaDados:true,identidadeConferida:enroll,...acceptance}),signal:controller.signal}));
       session=result.body;if(disposed){api(base+'/facial/cancelar',{method:'POST',body:JSON.stringify({attemptId:session.attemptId})}).catch(()=>{});return;}alive();
       unmount=widget.mount(content.querySelector('.facial-mount'),session,{complete,cancel:()=>dialog.close(),error:message=>{if(!disposed){dialogMessage(dialog,message,'error');cancel();}}});

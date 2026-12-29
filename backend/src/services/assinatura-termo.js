@@ -6,6 +6,6 @@ export function acceptanceFor(ficha,body,actor,method,at=new Date().toISOString(
   const model=ficha?.modeloFicha;
   if(!model?.termoAssinatura)return null;
   if(model.termoAssinaturaId!==TERMO_ASSINATURA_ID||model.termoAssinatura!==TERMO_ASSINATURA)throw httpError(409,'O termo desta ficha não corresponde à versão disponível. Atualize a ficha.','ASSINATURA_TERMO_DIVERGENTE');
-  if(body?.aceiteTermo!==true||body?.termoAssinaturaId!==model.termoAssinaturaId)throw httpError(400,'O trabalhador deve conferir a ficha e confirmar o termo antes da captura.','ASSINATURA_ACEITE_OBRIGATORIO');
+  if(body?.aceiteTermo!==true||body?.termoAssinaturaId!==model.termoAssinaturaId)throw httpError(400,'O trabalhador precisa confirmar a assinatura da ficha para iniciar a captura.','ASSINATURA_ACEITE_OBRIGATORIO');
   return {versao:model.termoAssinaturaId,texto:model.termoAssinatura,confirmado:true,metodo:method,registradoPor:actor,registradoEm:at};
 }

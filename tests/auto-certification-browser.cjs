@@ -120,12 +120,15 @@ async function run(browser,role,scenario){
     assert.ok(await preview.locator('#downloadOriginal').isHidden());
     await preview.evaluate(()=>{window.observedClicks=[];document.addEventListener('click',e=>{if(e.target.id)window.observedClicks.push(e.target.id)},true)});
     await preview.click('#signDocument');
-    await preview.check('#signatureAcceptance');
+    await preview.waitForSelector('#verifyFingerprint');
+    assert.equal(await preview.locator('#signatureAcceptance,#chooseDigital').count(),0);
+    assert.match(await preview.locator('dialog[open] .signing-action').innerText(),/Capturar e assinar/);
+    assert.doesNotMatch(await preview.locator('dialog[open]').innerText(),/Conferir ficha|Termo de Responsabilidade|Confira os itens/);
     if(facial){
       await preview.evaluate(()=>{window.JP_FACIAL_WIDGET={mount:(node,session,callbacks)=>{setTimeout(callbacks.complete,0);return ()=>{};}};});
       await preview.click('#chooseFacial');
       await preview.check('#facialNotice');
-    }else await preview.click('#chooseDigital');
+    }
     assert.deepEqual(events,[]);
     await preview.click(facial?'#startFacial':'#verifyFingerprint');
     if(holdSign||holdPrepare){
@@ -173,7 +176,7 @@ async function run(browser,role,scenario){
       imagem:!!document.querySelector('.docx-fingerprint img'),
       cliques:window.observedClicks
     }));
-    assert.deepEqual(ui.cliques,facial?['signDocument','signatureAcceptance','chooseFacial','facialNotice','startFacial']:['signDocument','signatureAcceptance','chooseDigital','verifyFingerprint']);
+    assert.deepEqual(ui.cliques,facial?['signDocument','chooseFacial','facialNotice','startFacial']:['signDocument','verifyFingerprint']);
     assert.equal(ui.imagem,!facial&&scenario!=='digital-divergente');
     assert.equal(ui.podeAssinar,scenario==='digital-divergente');
     assert.equal(ui.certificar,scenario==='cofre-indisponivel');

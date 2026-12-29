@@ -57,7 +57,7 @@ let browser;
  }
  const sessions=await Promise.all([session(a,true,'192.0.2.10'),session(b,false,'198.51.100.20')]),popups=[];
  for(let i=0;i<2;i++){
-  const s=sessions[i],opened=s.context.waitForEvent('page');await s.page.locator(`[data-ficha-id="${fichas[i].id}"]`).click();const popup=await opened;await popup.locator('#signDocument').click();assert.equal(await popup.locator('#chooseDigital').isDisabled(),true);await popup.locator('#signatureAcceptance').check();await popup.locator('#chooseDigital').click();await popup.waitForSelector('#verifyFingerprint');assert.equal(await popup.locator('#operationFinger option').count(),1);popups.push(popup);
+  const s=sessions[i],opened=s.context.waitForEvent('page');await s.page.locator(`[data-ficha-id="${fichas[i].id}"]`).click();const popup=await opened;await popup.locator('#signDocument').click();await popup.locator('#verifyFingerprint:enabled').waitFor();assert.equal(await popup.locator('#signatureAcceptance,#chooseDigital').count(),0);assert.match(await popup.locator('dialog[open] .signing-action').innerText(),/Capturar e assinar/);await popup.waitForSelector('#verifyFingerprint');assert.equal(await popup.locator('#operationFinger option').count(),1);popups.push(popup);
  }
  await popups[1].locator('#verifyFingerprint').click();
  await popups[1].waitForFunction(()=>document.querySelector('.dialog-message')?.textContent.includes('leitor vinculado'));
