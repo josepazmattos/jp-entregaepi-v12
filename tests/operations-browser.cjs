@@ -27,6 +27,7 @@ let browser,context,page,match=false,signWrites=0,errors=[],imageData,captureSta
  context.on('page',p=>p.on('pageerror',e=>errors.push(e.message)));
  await context.route(url=>url.origin!==origin,async route=>{
    const request=route.request(),url=new URL(request.url()),json=(status,body)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
+   if(url.pathname==='/api/seguranca/status')return json(200,{ok:true,verified:true,enrolled:true});
    if(report.simulatedLatency)await new Promise(resolve=>setTimeout(resolve,url.pathname==='/api/epis'?500:url.hostname.startsWith('cognito-idp.')?80:180));
    if(url.hostname.startsWith('cognito-idp.'))return json(200,{AuthenticationResult:{IdToken:token,AccessToken:'synthetic',ExpiresIn:3600}});
    if(url.hostname==='127.0.0.1'){

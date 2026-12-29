@@ -1,4 +1,4 @@
-(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={version:"12.10.0",appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
+(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={version:"12.10.0",masterMfaRequired:true,appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
 const $=id=>document.getElementById(id), tokenKey="jp-v12-auth", rememberedUserKey="jp-v12-remembered-user", activeCompanyKey="jp-v12-active-company";
 let sessionGeneration=0,companyGeneration=0,authAttempt=0,importAttempt=0,logoCreateGeneration=0,logoEditGeneration=0;let lastSessionUsername="";let cache={empresas:[],trabalhadores:[],epis:[],fichas:[]};let activeEmpresaId=sessionStorage.getItem(activeCompanyKey)||"";
 let firstAccessChallenge=null,empresaLogoDraft="",empresaLogoEdit=null,empresaRequestId="",importPreview=null,companyLoginAutomatic=true;
@@ -183,7 +183,7 @@ async function cognitoLogin(username,password){
     // A senha provisória atende à política do pool sem alterar o código inicial entregue à empresa.
     data=await authenticate("JpEpi1-Inicial-"+password.toUpperCase());
   }
-  if(data.ChallengeName&&data.ChallengeName!=="NEW_PASSWORD_REQUIRED")throw new Error("Este acesso exige uma verificação adicional. Solicite orientação ao administrador.");
+  if(data.ChallengeName&&!["NEW_PASSWORD_REQUIRED","SOFTWARE_TOKEN_MFA","EMAIL_OTP"].includes(data.ChallengeName))throw new Error("Este acesso exige uma verificação adicional. Solicite orientação ao administrador.");
   return {...data,resolvedUsername:resolved.username};
 }
 async function passwordDigest(value){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value)))).map(byte=>byte.toString(16).padStart(2,"0")).join("");}
@@ -205,7 +205,7 @@ async function beginFirstAccess(data,username,initialPassword){
 function rememberLogin(username){if($("rememberUser").checked)localStorage.setItem(rememberedUserKey,username);else localStorage.removeItem(rememberedUserKey);}
 function finishLogin(authentication,username){
   if(!authentication?.IdToken)throw new Error("O serviço não confirmou a autenticação. Entre novamente.");
-  saveAuth(authentication,username);rememberLogin(username);resetFirstAccess();$("password").value="";showApp();
+  saveAuth(authentication,username);rememberLogin(username);resetFirstAccess();$("password").value="";return showApp();
 }
 async function api(path,opts={}){const requestSession=sessionGeneration,requestCompany=companyGeneration;const scoped=/^\/api\/(trabalhadores|fichas|jpged)(\/|$)|^\/api\/empresas\//.test(path);const cfg=window.JP_CONFIG;const auth=getAuth();const headers=Object.assign({},opts.headers||{});if(auth&&auth.idToken)headers.Authorization="Bearer "+auth.idToken;if(activeEmpresaId)headers["x-empresa-id"]=activeEmpresaId;if(opts.body&&!headers["content-type"])headers["content-type"]="application/json";let res;try{res=await fetch(cfg.apiBaseUrl+path,Object.assign({},opts,{headers}));}catch(error){if(requestSession!==sessionGeneration||(scoped&&requestCompany!==companyGeneration))error.code="SESSION_CHANGED";throw error;}const text=await res.text();let body=text;try{body=JSON.parse(text)}catch(e){}if(requestSession!==sessionGeneration||(scoped&&requestCompany!==companyGeneration)){const error=new Error("A sessão ou a empresa mudou durante a consulta.");error.code="SESSION_CHANGED";throw error;}return {status:res.status,body}}
 function write(data){$("apiOutput").textContent=typeof data==="string"?data:JSON.stringify(data,null,2)}function asArray(resp){return resp&&resp.body&&Array.isArray(resp.body.items)?resp.body.items:[]}function escapeHtml(s){return String(s??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]))}
@@ -936,7 +936,27 @@ function imprimirFicha(id){
   }catch(error){releaseDocument();handleAppError(error);}
 }
 function goScreen(screen){document.querySelector(`[data-screen="${screen}"]`)?.click()}
-function showApp(){const auth=getAuth();if(!auth)return;$("loginPage").classList.add("hidden");$("appShell").classList.remove("hidden");$("userBadge").textContent=auth.username||"Usuário autenticado";renderConfigSummary();renderRoleAccess();activateScreen("dashboard",false);refreshAll().catch(handleAppError);runStartupChecks()}
+async function showApp(){
+  const auth=getAuth();
+  if(!auth)return;
+  if(window.JP_CONFIG.masterMfaRequired && isMaster()){
+    const attempt=authAttempt;
+    const button=$("loginButton");
+    button.disabled=true;button.textContent="Confirmando acesso...";
+    try{
+      await checkMasterSession();
+    }catch(error){
+      if(attempt!==authAttempt||getAuth()?.idToken!==auth.idToken)return;
+      sessionStorage.removeItem(tokenKey);
+      showLogin(true);
+      setMsg("error",error.message||"Não foi possível confirmar a verificação. Entre novamente.");
+      return;
+    }finally{
+      if(attempt===authAttempt){button.disabled=false;button.textContent="Entrar";}
+    }
+    if(attempt!==authAttempt||getAuth()?.idToken!==auth.idToken)return;
+  }
+  $("loginPage").classList.add("hidden");$("appShell").classList.remove("hidden");$("userBadge").textContent=auth.username||"Usuário autenticado";renderConfigSummary();renderRoleAccess();activateScreen("dashboard",false);refreshAll().catch(handleAppError);runStartupChecks()}
 function showLogin(clearDrafts=false){clearSessionData(clearDrafts);if(clearDrafts)$("password").value="";$("appShell").classList.add("hidden");$("loginPage").classList.remove("hidden")}
 async function changeActiveCompany(id){
   if(typeof closeOperations==='function')closeOperations();
@@ -972,7 +992,10 @@ $("loginForm").addEventListener("submit",async e=>{
   const attempt=++authAttempt;$("loginButton").disabled=true;$("loginButton").textContent="Entrando...";
   try{
     const result=await cognitoLogin(username,password);if(attempt!==authAttempt)return;
-    if(result.ChallengeName==="NEW_PASSWORD_REQUIRED")await beginFirstAccess(result,username,password);else finishLogin(result.AuthenticationResult,username);
+    if(result.ChallengeName==="NEW_PASSWORD_REQUIRED")await beginFirstAccess(result,username,password);else {
+      const verified=result.ChallengeName ? await finishMfaChallenge(result,username) : result;
+      if(attempt===authAttempt)await finishLogin(verified.AuthenticationResult,username);
+    }
   }catch(error){if(attempt===authAttempt)setMsg("error",error.code==="NotAuthorizedException"?"Usuário ou senha inválidos. Confira o acesso informado pelo administrador.":error.message||"Não foi possível entrar.");}
   finally{if(attempt===authAttempt){$("loginButton").disabled=false;$("loginButton").textContent="Entrar";}}
 });
@@ -990,8 +1013,8 @@ $("newPasswordForm").addEventListener("submit",async event=>{
     if(attempt!==authAttempt)return;
     const result=await cognitoRequest("RespondToAuthChallenge",{ChallengeName:"NEW_PASSWORD_REQUIRED",Session:challenge.session,ChallengeResponses:{USERNAME:challenge.cognitoUsername,NEW_PASSWORD:password}});
     if(attempt!==authAttempt)return;
-    if(result.ChallengeName)throw new Error("Este acesso exige uma verificação adicional. Solicite orientação ao administrador.");
-    finishLogin(result.AuthenticationResult,challenge.username);
+    const verified=result.ChallengeName ? await finishMfaChallenge(result,challenge.cognitoUsername) : result;
+    if(attempt===authAttempt)await finishLogin(verified.AuthenticationResult,challenge.username);
   }catch(error){if(attempt===authAttempt){message.className="message error";message.textContent=error.code==="InvalidPasswordException"?"A senha não atende aos requisitos. Use ao menos 8 caracteres, com letras maiúsculas, minúsculas e números.":error.code==="NotAuthorizedException"?"O primeiro acesso expirou. Volte à tela de acesso e entre novamente com a senha inicial.":error.message||"Não foi possível definir a senha.";}}
   finally{if(attempt===authAttempt)button.disabled=false;}
 });

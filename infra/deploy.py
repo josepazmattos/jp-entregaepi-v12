@@ -47,7 +47,7 @@ CLIENT = "2q2inha617oeer4vb0m0hjoja0"
 ISSUER = f"https://cognito-idp.{REGION}.amazonaws.com/{POOL}"
 PUBLIC_URL = "https://www.jptreinamentos.com.br"
 CACHE_CONTROL = "no-store, no-cache, must-revalidate"
-PUBLIC_ROUTES = ("POST /auth/resolver", "GET /health", "GET /api/caepi", "GET /api/caepi/{ca}",
+PUBLIC_ROUTES = ("POST /auth/resolver", "POST /auth/mfa", "GET /health", "GET /api/caepi", "GET /api/caepi/{ca}",
                  "OPTIONS /", "OPTIONS /{proxy+}")
 OBJECT_METADATA_FIELDS = ("ContentType", "CacheControl", "ContentDisposition",
                           "ContentEncoding", "ContentLanguage", "Expires", "Metadata",
@@ -256,6 +256,11 @@ def validate_preflight(snapshot: dict) -> str:
         raise DeployError("A Lambda não está pronta ou outra atualização está em andamento.")
     if config.get("Environment", {}).get("Error"):
         raise DeployError("Não foi possível ler todas as variáveis atuais da Lambda.")
+    settings = config.get("Environment", {}).get("Variables", {})
+    if not all(settings.get(k, "").strip() for k in ("AUTH_SECURITY_FUNCTION", "SECURITY_TABLE")):
+        raise DeployError("A função de autenticação e a tabela de sessões precisam estar configuradas antes da publicação.")
+    if "ALLOW_USER_AUTH" in snapshot["cognito_client"]["UserPoolClient"].get("ExplicitAuthFlows", []):
+        raise DeployError("O cliente de MFA deve exigir senha como primeiro fator.")
     if not config.get("RevisionId") or function.get("Configuration", {}).get("RevisionId") != config["RevisionId"]:
         raise DeployError("A revisão da Lambda mudou durante a verificação inicial.")
     if function.get("Configuration", {}).get("CodeSha256") != config.get("CodeSha256"):
@@ -286,7 +291,7 @@ def merged_environment(config: dict, commit: str) -> dict:
     variables = dict(config.get("Environment", {}).get("Variables", {}))
     variables.update(JPGED_TABLE="JPGED", JPGED_BUCKET="jpged-documentos-003020057405", TABLE_NAME=TABLE, DATA_MODE="dynamodb", APP_VERSION=VERSION, BUILD_SHA=commit,
                      COGNITO_ISSUER=ISSUER, COGNITO_CLIENT_ID=CLIENT,
-                     COGNITO_USER_POOL_ID=POOL, AUTH_COMPANY_CLAIM="custom:empresa_id")
+                     COGNITO_USER_POOL_ID=POOL, AUTH_COMPANY_CLAIM="custom:empresa_id", MASTER_MFA_REQUIRED="true")
     return {"Variables": variables}
 
 
@@ -314,11 +319,11 @@ def prepare_frontend(root: Path, stage: Path, commit: str, run_id: str) -> list[
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(path.read_bytes())
         files.append(PublicFile(f"{PREFIX}/{relative.as_posix()}", target, content_type(path)))
-    required = {f"{PREFIX}/assets/{name}" for name in ("app.js", "jpged.js", "operations.js", "ficha.js", "biometria.js", "styles.css", EXECUTABLE, MANIFEST, COMPLETE_EXECUTABLE, COMPLETE_MANIFEST)}
+    required = {f"{PREFIX}/assets/{name}" for name in ("app.js", "security.js", "jpged.js", "operations.js", "ficha.js", "biometria.js", "styles.css", EXECUTABLE, MANIFEST, COMPLETE_EXECUTABLE, COMPLETE_MANIFEST)}
     if not required.issubset({item.key for item in files}):
         raise DeployError("Arquivos obrigatórios do frontend estão ausentes.")
     cfg = {"version": VERSION, "buildSha": commit, "appBasePath": f"/{PREFIX}/", "apiBaseUrl": API_URL,
-           "cognitoRegion": REGION, "userPoolId": POOL, "clientId": CLIENT, "ambiente": "producao"}
+           "cognitoRegion": REGION, "userPoolId": POOL, "clientId": CLIENT, "ambiente": "producao", "masterMfaRequired": True}
     config_file = stage / "config.js"
     config_file.write_text("window.JP_CONFIG = " + json.dumps(cfg, ensure_ascii=False, indent=2) + ";\n", encoding="utf-8")
     index_file = stage / "index.html"
@@ -599,6 +604,22 @@ class Deployment:
         except (OSError, urllib.error.URLError):
             raise DeployError("Falha de conexão na verificação HTTP.") from None
 
+    def check_mfa_routes(self) -> None:
+        # No login, OTP or customer data. The empty body is rejected by the API
+        # before the authentication worker is invoked. Status always needs JWT.
+        protected, _ = self.http(API_URL + "/api/seguranca/status")
+        req = urllib.request.Request(API_URL + "/auth/mfa", data=b"{}",
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=15):
+                pass
+        except urllib.error.HTTPError as error:
+            if protected == 401 and error.code == 400 and json.loads(error.read()).get("code") == "MFA_METHOD_INVALID":
+                self.check("mfa-challenge-400-before-cognito-and-status-jwt-401")
+                self.log("MFA verificado: solicitação vazia recusada pela API (400), situação sem sessão recusada (401).")
+                return
+        raise DeployError("Verificação das rotas MFA falhou.")
+
     def smoke_backend(self) -> None:
         for attempt in range(15):
             try:
@@ -754,8 +775,10 @@ class Deployment:
             self.protect_api()
             self.update_lambda()
             self.smoke_backend()
+            self.check_mfa_routes()
             self.publish_frontend()
             self.invalidate("publish")
+            self.log("Invalidação concluída para /EntregaEPI, /EntregaEPI/ e /EntregaEPI/* no CloudFront.")
             self.verify_public()
             self.smoke_backend()
             self.report["status"] = "success"

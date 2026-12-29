@@ -22,7 +22,8 @@ def initial_snapshot():
     config = {"FunctionArn": deploy.FUNCTION_ARN, "Role": deploy.EXECUTION_ROLE,
               "Runtime": "nodejs20.x", "MemorySize": 256, "State": "Active", "LastUpdateStatus": "Successful",
               "RevisionId": "revision-0", "CodeSha256": base64.b64encode(hashlib.sha256(code).digest()).decode(),
-              "Environment": {"Variables": {"EXISTING_SETTING": "preservar", "TABLE_NAME": deploy.TABLE}}}
+              "Environment": {"Variables": {"EXISTING_SETTING": "preservar", "TABLE_NAME": deploy.TABLE,
+                  "AUTH_SECURITY_FUNCTION": "auth-synthetic", "SECURITY_TABLE": "sessions-synthetic"}}}
     return {"identity": {"Account": deploy.ACCOUNT,
             "Arn": f"arn:aws:sts::{deploy.ACCOUNT}:assumed-role/{deploy.DEPLOY_ROLE}/test"},
             "table": {"Table": {"TableStatus": "ACTIVE", "KeySchema": [
@@ -166,7 +167,7 @@ def make_project(root):
     (root / "backend/src/lambda.js").write_text("export const handler = () => {};")
     (root / "backend/node_modules/synthetic/index.js").write_text("export default {};")
     (root / "frontend/EntregaEPI/index.html").write_text('<script src="/__APP_PREFIX__/assets/app.js"></script>')
-    for name in ("app.js", "jpged.js", "operations.js", "ficha.js", "biometria.js", "styles.css"):
+    for name in ("app.js", "security.js", "jpged.js", "operations.js", "ficha.js", "biometria.js", "styles.css"):
         (root / "frontend/EntregaEPI/assets" / name).write_text("/* fixture sintética */")
     binary = bytearray(512)
     binary[:2] = b"MZ"
@@ -206,6 +207,16 @@ class SimulatedDeployment(deploy.Deployment):
         self.lambda_owned_hashes.add(self.snapshot["config"]["CodeSha256"])
         self.check("private-lambda-backup-sha256")
 
+    def check_mfa_routes(self):
+        import io
+        from unittest.mock import patch
+        err = deploy.urllib.error.HTTPError("mock", 400, "invalid", {}, io.BytesIO(b'{"code":"MFA_METHOD_INVALID"}'))
+        with patch.object(deploy.urllib.request, "urlopen", side_effect=err) as check:
+            super().check_mfa_routes()
+            req = check.call_args.args[0]
+            assert req.full_url == deploy.API_URL + "/auth/mfa"
+            assert req.get_method() == "POST" and req.data == b"{}"
+
     def http(self, url):
         if url.startswith(deploy.API_URL):
             variables = self.aws.snapshot["config"].get("Environment", {}).get("Variables", {})
@@ -217,7 +228,7 @@ class SimulatedDeployment(deploy.Deployment):
                 return 200, json.dumps({"ok": True, "item": {"ca": "365", "found": True, "live": False,
                     "verified": False, "sourceKind": "official-snapshot", "officialSnapshot": True,
                     "downloadedAt": "2026-10-06T00:00:00Z"}}).encode()
-            if url.endswith("/api/empresas"):
+            if url.endswith(("/api/empresas", "/api/seguranca/status")):
                 secured = any(r.get("AuthorizationType") == "JWT" for r in self.aws.snapshot["routes"]["Items"])
                 return (401 if secured else 200), b"{}"
             raise AssertionError(url)
@@ -272,6 +283,23 @@ class DeploymentTests(unittest.TestCase):
         bad["config"]["RevisionId"] = "concurrent-revision"
         with self.assertRaises(deploy.DeployError):
             deploy.validate_preflight(bad)
+
+    def test_mfa_dependency_and_start_of_login_are_preserved(self):
+        for key in ("AUTH_SECURITY_FUNCTION", "SECURITY_TABLE"):
+            snapshot, _ = initial_snapshot()
+            del snapshot["config"]["Environment"]["Variables"][key]
+            with self.assertRaises(deploy.DeployError):
+                deploy.validate_preflight(snapshot)
+        self.aws.snapshot["routes"]["Items"].append({"RouteId": "mfa", "Target": "integrations/int-1",
+            "RouteKey": "POST /auth/mfa", "AuthorizationType": "JWT", "AuthorizerId": "jwt-1"})
+        self.operation.run()
+        methods = {r["RouteKey"]: r["AuthorizationType"] for r in self.aws.snapshot["routes"]["Items"]}
+        self.assertEqual(methods["POST /auth/mfa"], "NONE")
+        self.assertEqual(methods["ANY /{proxy+}"], "JWT")
+        self.assertNotIn("GET /api/seguranca/status", deploy.PUBLIC_ROUTES)
+        self.assertEqual(self.aws.snapshot["config"]["Environment"]["Variables"]["MASTER_MFA_REQUIRED"], "true")
+        self.assertIn(b'"masterMfaRequired": true', self.aws.objects["EntregaEPI/config.js"]["body"])
+        self.assertIn("mfa-challenge-400-before-cognito-and-status-jwt-401", self.operation.report["checks"])
 
     def test_verified_backups_precede_lambda_and_frontend_changes(self):
         self.operation.run()
@@ -330,7 +358,7 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(cfg["MemorySize"], 256)
         self.assertTrue(any(r.get("AuthorizationType") == "JWT" for r in self.aws.snapshot["routes"]["Items"]))
         deleted = {c[2]["Key"] for c in self.aws.calls if c[0:2] == ("s3api", "delete-object")}
-        self.assertEqual(deleted, {"EntregaEPI/assets/jpged.js", "EntregaEPI/assets/operations.js", "EntregaEPI/assets/ficha.js", "EntregaEPI/assets/biometria.js",
+        self.assertEqual(deleted, {"EntregaEPI/assets/security.js", "EntregaEPI/assets/jpged.js", "EntregaEPI/assets/operations.js", "EntregaEPI/assets/ficha.js", "EntregaEPI/assets/biometria.js",
             "EntregaEPI/assets/" + deploy.EXECUTABLE, "EntregaEPI/assets/" + deploy.MANIFEST,
             "EntregaEPI/assets/" + deploy.COMPLETE_EXECUTABLE, "EntregaEPI/assets/" + deploy.COMPLETE_MANIFEST,
             "EntregaEPI/version.json"})
