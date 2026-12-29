@@ -145,6 +145,18 @@ function workerBiometrics(id){
   const print=dialog.ownerDocument.createElement('button');print.type='button';print.className='btn btn-secondary';print.textContent='Ficha de cadastro / imprimir';print.onclick=()=>printBiometricEnrollment(id);dialog.querySelector('.dialog-actions').prepend(print);
   loadBiometricGallery(dialog,worker,operationContext());
 }
+async function verifyPrintedFingers(doc,records){
+  const sheets=[...doc.querySelectorAll('.sheet')];
+  const images=[...doc.querySelectorAll('.finger img')];
+  if(sheets.length!==records.length||sheets.some((sheet,i)=>sheet.querySelectorAll('.finger img').length!==records[i].digitais.length))
+    throw new Error('Faltam fichas ou imagens na prévia. Verifique os cadastros.');
+  try{
+    await Promise.all(images.map(image=>image.decode()));
+    if(images.some(image=>!image.complete||!image.naturalWidth))throw new Error();
+  }catch{
+    throw new Error('Não foi possível carregar uma imagem de digital. Verifique o cadastro antes de imprimir.');
+  }
+}
 async function openBiometricRecord(path,kind,workerId){
   if(!requireEmpresa())return;
   const context=operationContext(),preview=window.open('','_blank');
@@ -156,13 +168,207 @@ async function openBiometricRecord(path,kind,workerId){
     const result=ensureSuccess(await api(path,{signal:controller.signal}));assertOperationContext(context);
     if(preview.closed)return;
     if(String(result.body.empresa?.id)!==String(context.empresa)||workerId&&result.body.trabalhador?.id!==workerId)throw new Error('O documento não corresponde ao cadastro selecionado.');
+    if(workerId){
+      await window.JP_BIOMETRIC_RECORDS.loadBrand();assertOperationContext(context);
+      if(preview.closed)return;
+      const worker=cache.trabalhadores.find(w=>w.id===workerId);
+      const expected=Object.keys(worker?.biometrias||{});
+      const prints=result.body.digitais;
+      if(result.body.trabalhador.empresaId!==context.empresa||!Array.isArray(prints)||
+         expected.length!==prints.length||expected.some(code=>!prints.some(f=>f.fingerCode===code)))
+        throw new Error('As digitais recebidas divergem do cadastro. Atualize a lista de trabalhadores antes de imprimir.');
+    }
     const html=kind==='report'?window.JP_BIOMETRIC_RECORDS.buildReport(result.body):window.JP_BIOMETRIC_RECORDS.buildEnrollment(result.body);
     preview.document.open();preview.document.write(html);preview.document.close();
-    preview.document.getElementById('printBiometricDocument').onclick=()=>{try{assertOperationContext(context);preview.print();}catch(error){preview.close();handleAppError(error);}};
+    const print=preview.document.getElementById('printBiometricDocument');
+    print.disabled=true;
     preview.document.getElementById('closeBiometricDocument').onclick=()=>preview.close();
     preview.addEventListener('pagehide',()=>operationWindows.delete(preview),{once:true});
-  }catch(error){preview.close();operationWindows.delete(preview);if(error.name!=='AbortError')handleAppError(error);}
+    if(workerId&&preview.document.querySelector('.declaration'))await verifyPrintedFingers(preview.document,[result.body]);
+    if(preview.closed)return;
+    assertOperationContext(context);
+    print.onclick=()=>{try{assertOperationContext(context);preview.print();}catch(error){preview.close();handleAppError(error);}};
+    print.disabled=false;
+  }catch(error){
+    preview.close();operationWindows.delete(preview);
+    if(error.name!=='AbortError'){
+      const dialog=document.querySelector('#operationFinger')?.closest('dialog');
+      if(workerId&&dialog?.open&&error.status!==401)dialogMessage(dialog,error.message,'error');
+      else handleAppError(error);
+    }
+  }
   finally{operationControllers.delete(controller);}
+}
+// Bound the number of names and the number of images decoded together.
+// A batch is read-only. Its data lives only in the open dialog and preview.
+function biometricPrintParts(workers){
+  const parts=[];
+  let block=[],images=0;
+  for(const worker of workers){
+    if(block.length>=50||images+worker.fingers.length>100){
+      parts.push(block);block=[];images=0;
+    }
+    block.push(worker);images+=worker.fingers.length;
+  }
+  if(block.length)parts.push(block);
+  return parts;
+}
+function checkBiometricPrintRecord(data,worker,company){
+  const item=data?.trabalhador,prints=data?.digitais;
+  if(data?.empresa?.id!==company||item?.empresaId!==company||item.id!==worker.id)
+    throw new Error('A ficha recebida não corresponde à empresa e ao trabalhador selecionados.');
+  const stale=()=>new Error('O cadastro de '+worker.nome+' mudou. Feche esta janela e consulte novamente.');
+  if(item.status!==worker.status||item.nome!==worker.nome||!Array.isArray(prints))throw stale();
+  const expected=new Map(worker.fingers.map(f=>[f.fingerCode,f.enrolledAt]));
+  if(expected.size!==worker.fingers.length)throw stale();
+  for(const f of prints){
+    if(!expected.has(f.fingerCode)||(expected.get(f.fingerCode)||'')!==(f.enrolledAt||''))throw stale();
+    expected.delete(f.fingerCode);
+  }
+  return !expected.size&&prints.length>0&&prints.every(f=>/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(f.imageDataUrl||''));
+}
+async function printBiometricBatch(){
+  if(!requireEmpresa()||$('biometricBatchDialog'))return;
+  const context=operationContext();
+  const dialog=dialogShell(document,'Imprimir fichas em lote','Conferindo a empresa selecionada…');
+  dialog.id='biometricBatchDialog';
+  dialog.querySelector('h2').id='biometricBatchTitle';
+  dialog.setAttribute('aria-labelledby','biometricBatchTitle');
+  dialog.querySelector('.dialog-content').innerHTML=
+    '<label for="biometricBatchStatus">Situação dos trabalhadores</label>'+
+    '<select id="biometricBatchStatus" disabled><option value="Ativo">Ativos</option><option value="Inativo">Inativos</option><option value="todos">Todos</option></select>'+
+    '<div class="batch-totals" aria-live="polite"><strong id="biometricBatchCount">Consultando cadastros…</strong><span id="biometricBatchSkipped"></span></div>'+
+    '<div id="biometricBatchRanges" hidden><label for="biometricBatchPart">Escolha a parte para impressão</label><select id="biometricBatchPart"></select></div>'+
+    '<p class="batch-instructions">O lote considera todas as páginas da empresa, em ordem alfabética. Apenas fichas com imagens de todas as digitais cadastradas podem ser assinadas. Confira a empresa e a quantidade antes de abrir a prévia.</p>'+
+    '<p class="batch-instructions">As fichas contêm dados pessoais. Imprima ou salve o PDF em local seguro. O aplicativo não armazena uma cópia do lote.</p>';
+  const status=$('biometricBatchStatus'),range=$('biometricBatchPart');
+  const open=document.createElement('button'),close=dialog.querySelector('.dialog-close');
+  open.type='button';open.id='biometricBatchOpen';open.className='btn btn-primary';open.disabled=true;
+  open.textContent='Abrir prévia';dialog.querySelector('.dialog-actions').prepend(open);
+  let groups=[],selected=[],preview=null,loading=false,controller;
+  const setBusy=busy=>{
+    loading=busy;open.disabled=busy||!selected.length;
+    status.disabled=range.disabled=busy;close.textContent=busy?'Cancelar':'Fechar';
+  };
+  function selectPart(){
+    selected=groups[Number(range.value)]||[];
+    open.textContent='Abrir prévia';open.disabled=!selected.length;
+    dialogMessage(dialog,selected.length?'':'Nenhuma ficha com biometria para esta situação.');
+  }
+  function updateGroups(workers){
+    const rows=workers.filter(w=>status.value==='todos'||w.status===status.value);
+    const enrolled=rows.filter(w=>w.fingers.length);
+    groups=biometricPrintParts(enrolled);
+    $('biometricBatchCount').textContent=enrolled.length===1?'1 trabalhador com digital':enrolled.length+' trabalhadores com digital';
+    $('biometricBatchSkipped').textContent=(rows.length-enrolled.length)+' sem digital cadastrada'+(groups.length>1?' · '+groups.length+' partes para impressão':'');
+    $('biometricBatchRanges').hidden=groups.length<2;
+    range.replaceChildren();let start=1;
+    groups.forEach((part,i)=>{
+      const end=start+part.length-1;
+      range.add(new Option(start+' a '+end+' · '+part[0].nome+(part.length>1?' — '+part[part.length-1].nome:''),String(i)));
+      start=end+1;
+    });
+    selectPart();
+  }
+  function endPreview(){
+    if(!preview)return;
+    const previous=preview;preview=null;
+    operationWindows.delete(previous);if(!previous.closed)previous.close();
+    if(loading)controller.abort();
+    else{setBusy(false);dialogMessage(dialog,'Prévia fechada.');}
+  }
+  const monitor=setInterval(()=>{
+    if(preview?.closed)endPreview();
+    if(!dialog.open)return;
+    try{assertOperationContext(context);}catch{dialog.close();}
+  },500);
+  const dismiss=()=>dialog.close();
+  window.addEventListener('pagehide',dismiss,{once:true});
+  dialog.addEventListener('close',()=>{
+    clearInterval(monitor);window.removeEventListener('pagehide',dismiss);
+    controller?.abort();endPreview();
+  },{once:true});
+  async function read(path){
+    const signal=controller.signal;
+    assertOperationContext(context);
+    const response=ensureSuccess(await api('/api/trabalhadores/'+path,{signal,cache:'no-store'}));
+    signal.throwIfAborted();assertOperationContext(context);
+    if(!dialog.open)throw new DOMException('Operação cancelada.','AbortError');
+    return response.body;
+  }
+  function fail(error){
+    if(error.status===401){handleAppError(error);return;}
+    if(!dialog.open)return;
+    const text=error.name==='AbortError'?'Preparação cancelada.':error.message||'Falha ao consultar as fichas.';
+    dialogMessage(dialog,text+' Nenhuma ficha foi liberada para impressão nesta tentativa.','error');
+  }
+  controller=new AbortController();operationControllers.add(controller);
+  try{
+    const {empresa,trabalhadores}=await read('relatorio-biometrico');
+    if(empresa?.id!==context.empresa||!Array.isArray(trabalhadores)||
+       trabalhadores.some(w=>!w.id||w.empresaId!==context.empresa||!Array.isArray(w.fingers))||
+       new Set(trabalhadores.map(w=>w.id)).size!==trabalhadores.length)
+      throw new Error('Não foi possível confirmar a empresa e os cadastros do lote.');
+    dialog.querySelector('p').textContent=empresa.nome+' · '+(empresa.inscricaoTipo||'CNPJ')+' '+empresa.cnpj;
+    trabalhadores.sort((a,b)=>String(a.nome).localeCompare(String(b.nome),'pt-BR',{sensitivity:'base',numeric:true}));
+    status.onchange=()=>updateGroups(trabalhadores);
+    range.onchange=selectPart;
+    updateGroups(trabalhadores);setBusy(false);
+  }catch(error){
+    dialog.querySelector('p').textContent='A consulta não foi concluída.';
+    $('biometricBatchCount').textContent='Lote indisponível';fail(error);return;
+  }finally{operationControllers.delete(controller);}
+  open.onclick=async()=>{
+    if(open.disabled||preview||!selected.length)return;
+    try{assertOperationContext(context);}catch(error){fail(error);return;}
+    preview=window.open('','_blank');
+    if(!preview){dialogMessage(dialog,'Permita a abertura de novas janelas e tente novamente.','error');return;}
+    operationWindows.add(preview);setBusy(true);
+    controller=new AbortController();operationControllers.add(controller);
+    const records=[],missing=[];
+    try{
+      for(let i=0;i<selected.length;i+=3){
+        const chunk=selected.slice(i,i+3);
+        const progress='Carregando fichas de '+(i+1)+' a '+(i+chunk.length)+' de '+selected.length+'…';
+        dialogMessage(dialog,progress);preview.document.body.textContent=progress+' Feche esta janela para cancelar.';
+        const results=await Promise.all(chunk.map(w=>read(encodeURIComponent(w.id)+'/cadastro-biometrico')));
+        controller.signal.throwIfAborted();assertOperationContext(context);
+        results.forEach((data,n)=>{
+          if(checkBiometricPrintRecord(data,chunk[n],context.empresa))records.push(data);
+          else missing.push(chunk[n]);
+        });
+      }
+      if(missing.length){
+        selected=selected.filter(w=>!missing.includes(w));
+        endPreview();setBusy(false);
+        open.textContent=selected.length===1?'Abrir 1 ficha completa':selected.length?'Abrir '+selected.length+' fichas completas':'Sem fichas completas';
+        dialogMessage(dialog,'Cadastros com imagens faltantes ou incompletas ('+missing.length+')\n'+missing.map(w=>w.nome).join('\n')+
+          (selected.length?'\nConfira as pendências antes de abrir somente as fichas completas desta parte.':'\nNão há fichas completas nesta parte.'),'error');
+        return;
+      }
+      await window.JP_BIOMETRIC_RECORDS.loadBrand();assertOperationContext(context);
+      controller.signal.throwIfAborted();
+      if(!dialog.open||!preview||preview.closed)throw new DOMException('Prévia fechada.','AbortError');
+      const win=preview,doc=win.document;
+      doc.open();doc.write(window.JP_BIOMETRIC_RECORDS.buildBatch(records));doc.close();
+      const print=doc.getElementById('printBiometricDocument');
+      print.disabled=true;doc.getElementById('closeBiometricDocument').onclick=endPreview;
+      win.addEventListener('pagehide',()=>{if(preview===win)endPreview();},{once:true});
+      dialogMessage(dialog,'Verificando as imagens das digitais…');
+      await verifyPrintedFingers(doc,records);
+      controller.signal.throwIfAborted();assertOperationContext(context);
+      if(!dialog.open||win.closed||preview!==win)throw new DOMException('Prévia fechada.','AbortError');
+      print.onclick=()=>{
+        try{assertOperationContext(context);if(dialog.open&&preview===win)win.print();}
+        catch(error){endPreview();fail(error);}
+      };
+      print.disabled=false;loading=false;close.textContent='Fechar';
+      dialogMessage(dialog,(records.length===1?'1 ficha':records.length+' fichas')+' na prévia. Feche a prévia ao concluir para liberar a seleção.','success');
+    }catch(error){
+      controller.abort();endPreview();setBusy(false);
+      fail(error);
+    }finally{operationControllers.delete(controller);}
+  };
 }
 function printBiometricReport(){return openBiometricRecord('/api/trabalhadores/relatorio-biometrico','report');}
 function printBiometricEnrollment(id){

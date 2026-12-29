@@ -689,3 +689,20 @@ input, select, textarea { max-width: 100%; }
 .jp-dialog #mfaCode{width:100%;font-size:1.5rem;letter-spacing:.25em;text-align:center;font-variant-numeric:tabular-nums;margin:8px 0 14px}
 .jp-dialog #mfaCode + button{width:100%;min-height:44px}
 .jp-dialog .mfa-help{font-size:.9rem;line-height:1.5;margin-top:12px}
+
+/* Conferência de fichas de cadastro biométrico por empresa. */
+#screen-trabalhadores .topbar{flex-wrap:wrap}
+#screen-trabalhadores .worker-toolbar{min-width:0}
+#screen-trabalhadores .worker-toolbar .btn{min-width:0;white-space:normal}
+#biometricBatchDialog{width:min(610px,94vw);overflow-wrap:anywhere}
+#biometricBatchDialog h2{margin-bottom:8px}
+#biometricBatchDialog>p{margin:0 0 18px;color:var(--jp-green,#116d44);font-weight:600}
+#biometricBatchDialog .batch-totals{background:#eff7f2;border-left:4px solid var(--jp-green,#116d44);padding:12px 16px;margin-top:14px;line-height:1.5}
+#biometricBatchDialog .batch-totals strong{display:block;font-size:1.15rem}
+#biometricBatchDialog select{min-width:0;text-overflow:ellipsis}
+#biometricBatchDialog .batch-instructions{line-height:1.5;margin:16px 0 0;color:#4a6056;font-size:.94rem}
+#biometricBatchDialog .dialog-message{max-height:25vh;overflow:auto}
+@media(max-width:700px){
+  #screen-trabalhadores .worker-toolbar .btn{flex:1 1 160px}
+  #biometricBatchDialog .dialog-actions .btn{flex:1 1 auto;max-width:100%;white-space:normal}
+}

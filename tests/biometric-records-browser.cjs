@@ -15,6 +15,22 @@ const data={emitidoEm:'2026-10-30T16:00:00Z',empresa:{id:'EMPRESA-SINTETICA',nom
   const html=print.buildEnrollment(data);assert.ok(!html.includes('SECRET_TEMPLATE')&&!html.includes('SECRET_KEY'));
   await page.setContent(html);await page.emulateMedia({media:'print'});await page.evaluate(()=>document.fonts.ready);assert.equal(await page.locator('.finger').count(),10);
   const pdf=await page.pdf({path:path.join(output,'dez-digitais.pdf'),preferCSSPageSize:true,printBackground:true});assert.equal((pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length,1);
+  const declaration='Declaro que as impressões digitais apresentadas nesta ficha pertencem a mim e foram cadastradas no sistema EntregaEPI para minha identificação e confirmação das movimentações de equipamentos de proteção individual.';
+  assert.equal(await page.locator('.declaration p').innerText(),declaration);
+  assert.equal(await page.locator('.signature').count(),2);
+  const incomplete=print.buildEnrollment({...data,digitais:[data.digitais[0],{fingerCode:'L_INDEX'}]});
+  assert.ok(incomplete.includes('Imagem não armazenada')&&!incomplete.includes(declaration));
+  const large=(name,n=298)=>name.repeat(Math.ceil(n/name.length)).slice(0,n);
+  const extended={...data,empresa:{...data.empresa,nome:large('EMPRESA DE TESTE '),localidade:large('CIDADE ',200),logoDataUrl:sample},
+    trabalhador:{...data.trabalhador,empresaId:data.empresa.id,nome:large('PESSOA DE TESTE '),funcao:large('OPERADOR DE EQUIPAMENTO ')}};
+  const normal={...data,trabalhador:{...data.trabalhador,id:'OUTRA-PESSOA',empresaId:data.empresa.id},digitais:data.digitais.slice(0,2)};
+  assert.throws(()=>print.buildBatch([normal,normal]),/empresa/);
+  assert.throws(()=>print.buildBatch([normal,{...extended,empresa:{id:'OUTRA'}}]),/empresa/);
+  assert.throws(()=>print.buildBatch([{...normal,digitais:[]}]),/incompleto/);
+  await page.setContent(print.buildBatch([normal,extended]));
+  await page.evaluate(()=>Promise.all(Array.from(document.images,img=>img.decode())));
+  const largePdf=await page.pdf({preferCSSPageSize:true});
+  assert.equal((largePdf.toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length,2);
   const empty=print.buildEnrollment({...data,digitais:[]});assert.ok(empty.includes('Nenhuma digital cadastrada.'));assert.ok(!empty.includes('01/09/2026'));
   const malicious=print.buildEnrollment({...data,empresa:{...data.empresa,nome:'<script>window.injected=true</script>',logoDataUrl:'https://example.invalid/image.png'},digitais:[{fingerCode:'R_INDEX',imageDataUrl:'javascript:alert(1)',enrolledAt:'invalid'}]});
   await page.setContent(malicious);assert.equal(await page.evaluate(()=>window.injected),undefined);assert.equal(await page.locator('img').count(),0);assert.match(await page.locator('.finger').innerText(),/Não registrada/);
