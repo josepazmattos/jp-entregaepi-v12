@@ -66,7 +66,7 @@ async function run(browser,role,scenario){
         return json({ok:true,items:[summary]});
       }
       if(p==='/api/fichas/'+ficha.id){
-        if(ficha.certificacao&&scenario==='detalhe-falhou')return json({ok:false,error:'Detalhe indisponível'},503);
+        if(ficha.certificacao&&scenario.endsWith('detalhe-falhou'))return json({ok:false,error:'Detalhe indisponível'},503);
         return json({ok:true,item:ficha});
       }
       if(p==='/api/fichas/'+ficha.id+'/assinatura-contexto')return json({ok:true,worker,ficha,facial:{enabled:true,noticeId:'test-notice',enrollment:{id:'test-face'}}});
@@ -102,7 +102,7 @@ async function run(browser,role,scenario){
         if(p===paths.prepare)return json({ok:true,isolated:true,mode:'vault',jobId:'test-job'});
         if(scenario==='cofre-indisponivel')return json({ok:false,error:'Serviço de certificação temporariamente indisponível.'},503);
         ficha.certificacao={documentId:'mock-doc',status:'certificado'};
-        if(scenario==='resposta-perdida')return json({ok:false,error:'Resposta da certificação perdida'},502);
+        if(scenario.endsWith('resposta-perdida'))return json({ok:false,error:'Resposta da certificação perdida'},502);
         return json({ok:true,completed:true,documentId:'mock-doc'});
       }
       throw Error('Unexpected request '+p);
@@ -205,7 +205,7 @@ async function run(browser,role,scenario){
 }
 (async()=>{
   const browser=await chromium.launch({headless:true,executablePath:process.env.JP_TEST_CHROMIUM,args:['--no-sandbox','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND','--disable-quic']});
-  const scenarios=['sucesso','dupla-tentativa','fechar-assinando','fechar-preparando','digital-divergente','cofre-indisponivel','facial','facial-fechar-assinando','sair-preparando','lista-falhou','detalhe-falhou','resposta-perdida'];
+  const scenarios=['sucesso','dupla-tentativa','fechar-assinando','fechar-preparando','digital-divergente','cofre-indisponivel','facial','facial-fechar-assinando','facial-resposta-perdida','facial-detalhe-falhou','sair-preparando','lista-falhou','detalhe-falhou','resposta-perdida'];
   try{
     const runs=await Promise.allSettled(['Empresa','Master'].map(async role=>{
       for(const scenario of scenarios)await run(browser,role,scenario);

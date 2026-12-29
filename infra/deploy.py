@@ -29,7 +29,7 @@ from fetch_ca_snapshot import read_source, verify_installed
 from biometria_release import verify_release, ReleaseError, EXECUTABLE, MANIFEST
 from complete_release import verify as verify_complete, FILENAME as COMPLETE_EXECUTABLE, MANIFEST as COMPLETE_MANIFEST
 
-VERSION = "12.12.13"
+VERSION = "12.12.14"
 REPOSITORY = "josepazmattos/jp-entregaepi-v12"
 ACCOUNT = "003020057405"
 REGION = "sa-east-1"
@@ -321,7 +321,7 @@ def prepare_frontend(root: Path, stage: Path, commit: str, run_id: str) -> list[
             if not item.is_file() or sha256(item) != expected:
                 raise DeployError(f"Download não confere com a distribuição aprovada: {n}")
             public_paths.append(item)
-        for name in ("ocorrencias.js","facial-widget.js","facial-widget.css","certificate-worker.js",
+        for name in ("ocorrencias.js","facial-control.js","facial-widget.js","facial-widget.css","certificate-worker.js",
                      "epi-tools.js","epi-catalog.js","auto-update.js","unidades.js","security.js"):
             if not (source/"assets"/name).is_file():
                 raise DeployError(f"Componente obrigatório ausente: {name}")
@@ -369,6 +369,26 @@ def prepare_frontend(root: Path, stage: Path, commit: str, run_id: str) -> list[
     return files + tail
 
 
+FACIAL_MODULES = (
+    "src/services/facial-instance.js",
+    "src/services/facial-control.service.js",
+    "src/services/facial.service.js",
+    "src/services/facial-provider.js",
+    *("node_modules/@aws-sdk/" + name + "/package.json" for name in (
+        "client-dynamodb", "lib-dynamodb", "client-kms", "client-organizations",
+        "client-rekognition", "client-s3", "client-sts")),
+)
+
+
+def verify_facial_package(destination: Path) -> None:
+    """Conferir os bytes que irão à Lambda, inclusive o provedor de carregamento tardio."""
+    with zipfile.ZipFile(destination) as archive:
+        entries = {info.filename: info.file_size for info in archive.infolist()}
+        missing = [name for name in FACIAL_MODULES if not entries.get(name)]
+        if missing:
+            raise DeployError("Pacote facial incompleto: " + ", ".join(missing))
+
+
 def package_backend(root: Path, destination: Path) -> None:
     backend = root / "backend"
     if not (backend / "node_modules").is_dir() or not (backend / "package-lock.json").is_file():
@@ -384,6 +404,7 @@ def package_backend(root: Path, destination: Path) -> None:
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o100644 << 16
             archive.writestr(info, path.read_bytes())
+    verify_facial_package(destination)
     if destination.stat().st_size > 50 * 1024 * 1024:
         raise DeployError("Pacote excede o limite de upload direto escolhido para a Lambda.")
     destination.chmod(0o600)
@@ -797,6 +818,8 @@ class Deployment:
                 self.check(f"epi-report-hashes-verified-{count}")
                 self.log(f"Catálogo recuperado e validado antes da implantação ({count} arquivos).")
             package_backend(self.root, self.new_zip)
+            self.check("facial-provider-and-aws-clients-in-lambda-zip")
+            self.log("Componente facial e dependências conferidos no pacote da API.")
             self.backup_frontend()
             self.protect_api()
             self.update_lambda()

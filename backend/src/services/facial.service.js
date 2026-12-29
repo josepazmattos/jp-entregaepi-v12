@@ -12,7 +12,7 @@ export const facialSettings=()=>({enabled:process.env.FACIAL_ENABLED==='true',pr
 export function createFacialService({store,provider,settings=facialSettings,clock=()=>Date.now()}){
   const at=()=>new Date(clock()).toISOString();
   const allowed=s=>s.enabled&&s.privacyReady&&Number.isFinite(Date.parse(s.endAt))&&clock()<Date.parse(s.endAt);
-  const status=async()=>{const s=await settings();return {enabled:allowed(s),endAt:s.endAt||null,noticeId:FACIAL_NOTICE_ID};};
+  const status=async()=>{const s=await settings({checkAvailability:true});return {enabled:allowed(s)&&s.available!==false,endAt:s.endAt||null,noticeId:FACIAL_NOTICE_ID};};
   const active=async()=>{const s=await settings();if(!allowed(s))fail('FACIAL_INDISPONIVEL','A assinatura facial não está liberada. O Master pode consultar a situação em Biometria. A assinatura digital continua disponível.',403);return s;};
   async function commit(scope,id,operations){
     for(let attempt=0;;attempt++){

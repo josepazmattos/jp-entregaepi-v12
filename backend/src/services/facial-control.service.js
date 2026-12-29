@@ -9,12 +9,34 @@ export function createFacialControl({store,provider,ready=facialInfrastructureRe
  async function record(){return await store.get(entity,id)||{enabled:false,endAt:null,totalLimit:50,dailyLimit:20,_version:0};}
  async function privacy(){
   if(!ready())return {ready:false,reason:'SETUP_PENDING'};
-  try{return {ready:await provider.privacyReady(),checkedAt:new Date(clock()).toISOString()};}catch{return {ready:false,reason:'PRIVACY_UNCONFIRMED',checkedAt:new Date(clock()).toISOString()};}
+  const checkedAt=new Date(clock()).toISOString();
+  try{return {ready:(await provider.privacyReady())===true,checkedAt};}
+  catch(error){return {ready:false,reason:error.code==='FACIAL_PROVIDER_UNAVAILABLE'?'PROVIDER_UNAVAILABLE':'PRIVACY_UNCONFIRMED',checkedAt};}
  }
- async function settings(){const config=await record();return {enabled:config.enabled&&ready(),privacyReady:config.enabled?(await privacy()).ready:false,endAt:config.endAt,limits:{total:config.totalLimit,daily:config.dailyLimit},version:config._version};}
+ async function readUsage(){
+  if(!ready())return null;
+  try{
+   const usage=await provider.quotaUsage();
+   if(Number.isSafeInteger(usage?.total)&&usage.total>=0)return {total:usage.total};
+  }catch{/* O painel deve continuar disponível para pausa mesmo sem leitura do saldo. */}
+  return null;
+ }
+ async function settings({checkAvailability=false}={}){
+  const config=await record();
+  const enabled=config.enabled&&ready();
+  const current=enabled&&Date.parse(config.endAt)>clock();
+  const privacyReady=current&&(await privacy()).ready;
+  const settings={enabled,privacyReady,endAt:config.endAt,limits:{total:config.totalLimit,daily:config.dailyLimit},version:config._version};
+  // A reserva atômica continua sendo a autoridade no início de uma captura.
+  // Consultar saldo apenas para oferta da opção. A última reserva ainda pode terminar.
+  if(checkAvailability&&privacyReady){
+   const usage=await readUsage();
+   settings.available=Boolean(usage&&usage.total<config.totalLimit);
+  }
+  return settings;
+ }
  async function view(){
-  const [config,check]=await Promise.all([record(),privacy()]);
-  let usage=null;try{if(ready())usage=await provider.quotaUsage();}catch{/* Config remains visible when the quota service is unavailable. */}
+  const [config,check,usage]=await Promise.all([record(),privacy(),readUsage()]);
   return {config:{enabled:config.enabled,endAt:config.endAt,totalLimit:config.totalLimit,dailyLimit:config.dailyLimit,version:config._version,updatedAt:config.updatedAt||null},infrastructureReady:ready(),privacy:check,usage,remaining:usage?Math.max(0,config.totalLimit-usage.total):null,active:Boolean(config.enabled&&check.ready&&Date.parse(config.endAt)>clock()&&usage&&usage.total<config.totalLimit)};
  }
  async function update({actor,body}){
@@ -25,12 +47,15 @@ export function createFacialControl({store,provider,ready=facialInfrastructureRe
   let patch={enabled:body.enabled,changedBy:actor};
   if(body.enabled){
    if(!ready())fail('FACIAL_SETUP_PENDENTE','A configuração inicial da AWS ainda não foi concluída.',409);
-   if(!(await privacy()).ready)fail('FACIAL_PRIVACIDADE_PENDENTE','A exclusão de uso das capturas para melhoria da IA ainda não pôde ser confirmada na AWS.',409);
+   const check=await privacy();
+   if(check.reason==='PROVIDER_UNAVAILABLE')fail('FACIAL_PROVIDER_UNAVAILABLE','O componente facial do servidor está indisponível.',503);
+   if(!check.ready)fail('FACIAL_PRIVACIDADE_PENDENTE','A exclusão de uso das capturas para melhoria da IA ainda não pôde ser confirmada na AWS.',409);
    const end=Date.parse(body.endAt);
    if(!Number.isFinite(end)||end<=clock()||end>clock()+366*86400000)fail('FACIAL_PRAZO_INVALIDO','Escolha uma validade futura de até um ano.');
    if(!Number.isInteger(body.remainingLimit)||body.remainingLimit<1||body.remainingLimit>10000||!Number.isInteger(body.dailyLimit)||body.dailyLimit<1||body.dailyLimit>1000)fail('FACIAL_LIMITE_INVALIDO','Informe entre 1 e 10.000 capturas restantes e entre 1 e 1.000 por operador/dia.');
    if(body.acknowledgeCosts!==true||body.acknowledgeGovernance!==true)fail('FACIAL_CONFIG_ACEITE','Confirme o custo por uso e as responsabilidades sobre os dados.');
-   const usage=await provider.quotaUsage();
+   const usage=await readUsage();
+   if(!usage||!Number.isSafeInteger(usage.total+body.remainingLimit))fail('FACIAL_COTA_INDISPONIVEL','Não foi possível consultar o saldo de capturas. Atualize a situação e tente novamente.',503);
    patch={...patch,endAt:new Date(end).toISOString(),totalLimit:usage.total+body.remainingLimit,dailyLimit:body.dailyLimit,governanceConfirmedBy:actor,governanceConfirmedAt:new Date(clock()).toISOString(),costsAcknowledged:true};
   }
   const operations=[{type:previous._version?'update':'create',entity,id,...(previous._version?{expectedVersion:previous._version}:{}),data:{...(!previous._version?{endAt:null,totalLimit:50,dailyLimit:20}:{}),...patch}},{type:'create',entity:'facial_config_audit',id:mutationId,data:{actor,at:new Date(clock()).toISOString(),before:{enabled:previous.enabled,endAt:previous.endAt,totalLimit:previous.totalLimit,dailyLimit:previous.dailyLimit},after:patch,requestHash}}];

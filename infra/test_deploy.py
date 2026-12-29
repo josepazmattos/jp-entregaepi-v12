@@ -162,6 +162,10 @@ class FakeAws:
 def make_project(root):
     for directory in ("backend/src/data/caepi", "backend/node_modules/synthetic", "frontend/EntregaEPI/assets", "data"):
         (root / directory).mkdir(parents=True)
+    for name in deploy.FACIAL_MODULES:
+        part = root / "backend" / name
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_text("{}" if name.endswith(".json") else "export const provider = {};")
     (root / "backend/package.json").write_text(json.dumps({"version": deploy.VERSION}))
     (root / "backend/package-lock.json").write_text("{}")
     (root / "backend/src/lambda.js").write_text("export const handler = () => {};")
@@ -255,6 +259,18 @@ class DeploymentTests(unittest.TestCase):
         self.aws.add_object("EntregaEPI/biometria/agente-local.exe", b"PRESERVAR-ARQUIVO-NAO-GERENCIADO")
         self.initial_objects = copy.deepcopy(self.aws.objects)
         self.operation = SimulatedDeployment(self.root, COMMIT, ENV, self.aws)
+
+    def test_cannot_release_without_facial_provider(self):
+        (self.root / "backend/src/services/facial-provider.js").unlink()
+        with self.assertRaisesRegex(deploy.DeployError, "Pacote facial incompleto"):
+            self.operation.run()
+        self.assertFalse(self.operation.lambda_attempted)
+        self.assertEqual(self.aws.objects, self.initial_objects)
+
+    def test_cannot_release_with_empty_aws_client(self):
+        (self.root / "backend/node_modules/@aws-sdk/client-rekognition/package.json").write_bytes(b"")
+        with self.assertRaisesRegex(deploy.DeployError, "client-rekognition"):
+            deploy.package_backend(self.root, self.root / "test.zip")
 
     def test_rejects_other_branch_and_untested_commit_before_any_process(self):
         env = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": deploy.REPOSITORY,
