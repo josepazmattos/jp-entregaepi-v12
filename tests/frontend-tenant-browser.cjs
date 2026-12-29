@@ -9,6 +9,10 @@ module.exports=async function runTenantBrowser({browser,origin,output}){
   const result={syntheticData:true,realApiUsed:false,checks:[],layouts:{},requests:[]};
   const contexts=[];const pages=[];const errors=[];
   const passed=name=>{result.checks.push({name,passed:true});console.log('PASSOU: '+name);};
+  async function assertNoBanner(page){
+    assert.equal(await page.locator('#appMessage').isVisible(),false);
+    assert.equal(await page.locator('#appMessage').textContent(),'');
+  }
   const companyA={id:'EMPRESA-A-SINTETICA',nome:'EMPRESA ALFA SINTÉTICA',cnpj:'12.345.678/0000-00',localidade:'Cidade de Teste/MS',login:'empresa-alfa-sintetica',acessoStatus:'ativo',_version:1};
   const companyB={id:'EMPRESA-B-SINTETICA',nome:'EMPRESA BETA SINTÉTICA',cnpj:'98.765.432/0000-00',localidade:'Outra Cidade/SP',login:'empresa-beta-sintetica',acessoStatus:'ativo',_version:1};
   const legacy={id:'EMPRESA-LEGADA-SINTETICA',nome:'EMPRESA LEGADA SINTÉTICA',cnpj:'11.222.333/0001-81',localidade:'Cidade de Teste/MS',_version:1};
@@ -157,6 +161,7 @@ module.exports=async function runTenantBrowser({browser,origin,output}){
 
     assert.equal(await master.page.locator('#empresasList').isVisible(),false);await navigate(master.page,'empresas-cadastradas');assert.ok(await master.page.locator('#empresasList').isVisible());
     await master.page.locator('[data-edit-company="EMPRESA-NOVA-SINTETICA"]').click();await master.page.locator('#company-edit-login').fill('ivr-sintetica');await master.page.locator('#companyEditForm button[type=submit]').click();await master.page.waitForSelector('dialog',{state:'detached'});assert.equal(companies.find(x=>x.id==='EMPRESA-NOVA-SINTETICA').login,'ivr-sintetica');
+    await assertNoBanner(master.page);
     await master.page.locator('[data-reset-company="EMPRESA-NOVA-SINTETICA"]').click();await master.page.locator('#companyResetName').fill('INCORRETO');await master.page.locator('#companyResetConfirm').click();await master.page.waitForFunction(()=>document.querySelector('.dialog-message')?.textContent.includes('Confirme'));assert.equal(resetRequest,undefined);
     await master.page.locator('#companyResetName').fill('NOVA EMPRESA CLIENTE SINTÉTICA');await master.page.locator('#companyResetConfirm').click();await master.page.waitForSelector('#resetInitialPassword');assert.equal(await master.page.locator('#resetInitialPassword').inputValue(),'11222333');assert.equal(await master.page.locator('#resetInitialPassword').getAttribute('type'),'password');await master.page.locator('.dialog-close').click();passed('Empresas Cadastradas separa a lista; Master edita login e restaura senha com confirmação');
 
@@ -178,7 +183,15 @@ module.exports=async function runTenantBrowser({browser,origin,output}){
     await checkAccountHeader(alpha.page,true);assert.equal(await alpha.page.locator('#userAvatarImage').getAttribute('src'),companyA.logoDataUrl);
     assert.equal(await alpha.page.locator('#userAvatarImage').getAttribute('alt'),'Logotipo de '+companyA.nome);
     await inspect(alpha.page,'desktop-dashboard-empresa');
-    await master.page.locator('#empresaLogoAtualFile').setInputFiles(logo);await master.page.waitForFunction(()=>!document.getElementById('empresaLogoSave').disabled);await master.page.locator('#empresaLogoSave').click();await master.page.waitForFunction(()=>document.getElementById('appMessage').textContent.includes('Logotipo atualizado'));
+    await master.page.locator('#empresaLogoAtualFile').setInputFiles(logo);await master.page.waitForFunction(()=>!document.getElementById('empresaLogoSave').disabled);
+    const selectedId=await master.page.locator('#empresaAtivaSelect').inputValue();
+    const companyToUpdate=companies.find(item=>item.id===selectedId),previousVersion=companyToUpdate._version;
+    const expectedLogo=await master.page.locator('#empresaLogoAtualPreview').getAttribute('src');
+    await master.page.locator('#empresaLogoSave').click();
+    await master.page.waitForFunction(({id,version})=>cache.empresas.some(item=>item.id===id&&item._version>version),{id:selectedId,version:previousVersion});
+    assert.equal(companyToUpdate.logoDataUrl,expectedLogo);
+    assert.equal(await master.page.locator('#empresaLogoAtualPreview').getAttribute('src'),expectedLogo);
+    await assertNoBanner(master.page);
     passed('Empresa acessa Dashboard compacto sem gestão empresarial; somente Master atualiza logotipo');
 
     const second=await makeContext('EMPRESA',companyA,{mobile:true});await login(second,'SenhaDefinitivaSintetica8');await loaded(second.page);
@@ -220,13 +233,19 @@ module.exports=async function runTenantBrowser({browser,origin,output}){
     await beta.page.locator('#trabalhadorFuncao').fill('FUNÇÃO SINTÉTICA');await beta.page.locator('#trabalhadorLocalidade').fill('LOCALIDADE SINTÉTICA');
     await beta.page.locator('#trabalhadorForm button[type="submit"]').click();await beta.page.waitForFunction(()=>document.querySelectorAll('#trabalhadoresList .item').length===2);
     assert.equal(await beta.page.locator('#trabalhadorForm').isVisible(),false);assert.equal(await beta.page.locator('#workerListCard').isVisible(),true);const longItem=beta.page.locator('#trabalhadoresList .item').filter({hasText:'COLABORADOR COM MATRÍCULA LONGA'});
+    await beta.page.waitForFunction(()=>!document.querySelector('#trabalhadorForm button[type="submit"]').disabled);
+    await assertNoBanner(beta.page);
     assert.ok((await longItem.innerText()).includes(longMatricula));assert.equal(await longItem.evaluate(item=>item.scrollWidth<=item.clientWidth+1),true);
     await inspect(beta.page,'desktop-matricula-alfanumerica-longa');
     passed('matrícula alfanumérica de 729 caracteres mantém letras, números e zeros no cadastro, Excel e lista móvel');
 
     await navigate(second.page,'epis');await second.page.locator('#epiSemCa').check();assert.equal(await second.page.locator('#caInput').isVisible(),false);assert.equal(await second.page.locator('#epiValidade').isVisible(),false);
     await second.page.locator('#epiEnquadramento').selectOption('uniforme');await second.page.locator('#epiNome').fill('UNIFORME COMPARTILHADO SINTÉTICO');await second.page.locator('#epiFabricante').fill('FABRICANTE SINTÉTICO');await second.page.locator('#epiModelo').fill('Modelo de teste');await second.page.locator('#epiTamanho').fill('G');
-    await second.page.locator('#epiForm button[type="submit"]').click();await second.page.waitForFunction(()=>document.getElementById('appMessage').textContent.includes('Equipamento incluído'));await second.page.locator('#epiSemCa').check();await inspect(second.page,'mobile-equipamento-sem-ca');
+    await second.page.locator('#epiForm button[type="submit"]').click();
+    await second.page.waitForFunction(()=>!document.querySelector('#epiForm button[type="submit"]').disabled&&cache.epis.some(item=>item.id==='EQUIPAMENTO-SEM-CA-SINTETICO'));
+    assert.equal(await second.page.locator('#epiNome').inputValue(),'');
+    await assertNoBanner(second.page);
+    await second.page.locator('#epiSemCa').check();await inspect(second.page,'mobile-equipamento-sem-ca');
     for(const target of [second.page,beta.page,master.page]){await navigate(target,'epis');await target.locator('#openEquipmentCatalog').click();await target.waitForFunction(()=>document.getElementById('epiCatalogRows').textContent.includes('UNIFORME COMPARTILHADO SINTÉTICO'));assert.ok(!(await target.locator('#epiCatalogRows').innerText()).includes(companyA.nome));await target.locator('.epi-catalog-dialog .dialog-close').click();}
     await inspect(master.page,'desktop-catalogo-compartilhado');passed('equipamento sem CA entra no catálogo comum e fica disponível à outra empresa e ao Master sem autoria');
 

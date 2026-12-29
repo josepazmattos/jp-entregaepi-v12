@@ -49,14 +49,14 @@ async function changeWorkerStatus(id){
   dialog.querySelector('.dialog-content').textContent=inactive?'O trabalhador sairá das novas entregas. Suas fichas anteriores e digitais serão preservadas. Você poderá reativá-lo quando precisar.':'O trabalhador voltará a ficar disponível nas novas entregas.';
   const button=document.createElement('button');button.type='button';button.className='btn btn-primary';button.textContent=inactive?'Confirmar inativação':'Confirmar reativação';dialog.querySelector('.dialog-actions').prepend(button);
   button.onclick=async()=>{if(button.disabled)return;button.disabled=true;
-    try{assertOperationContext(context);ensureSuccess(await api('/api/trabalhadores/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify({status,_version:item._version||1})}));assertOperationContext(context);await refreshTrabalhadores(false);assertOperationContext(context);dialog.close();setText('appMessage',inactive?'Trabalhador inativado. Histórico preservado.':'Trabalhador reativado.');$('appMessage').className='message success';}
+    try{assertOperationContext(context);ensureSuccess(await api('/api/trabalhadores/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify({status,_version:item._version||1})}));assertOperationContext(context);await refreshTrabalhadores(false);assertOperationContext(context);dialog.close();}
     catch(error){if(dialog.isConnected)dialogMessage(dialog,error.message,'error');button.disabled=false;}
   };
 }
 async function submitWorker(event){
   if(!workerEdit)return submitCadastro(event,'/api/trabalhadores',true);
-  event.preventDefault();const context=workerEdit,form=event.target,button=form.querySelector('[type=submit]');if(button.disabled)return;button.disabled=true;
-  try{assertOperationContext(context);ensureSuccess(await api('/api/trabalhadores/'+encodeURIComponent(context.id),{method:'PATCH',body:JSON.stringify({...formDataObj(form),_version:context.version})}));assertOperationContext(context);cancelWorkerEdit();await refreshTrabalhadores(false);setText('appMessage','Dados do trabalhador atualizados.');$('appMessage').className='message success';}
+  event.preventDefault();const context=workerEdit,form=event.target,button=form.querySelector('[type=submit]');if(button.disabled)return;button.disabled=true;clearAppError();
+  try{assertOperationContext(context);ensureSuccess(await api('/api/trabalhadores/'+encodeURIComponent(context.id),{method:'PATCH',body:JSON.stringify({...formDataObj(form),_version:context.version})}));assertOperationContext(context);cancelWorkerEdit();await refreshTrabalhadores(false);}
   catch(error){handleAppError(error);}finally{button.disabled=false;}
 }
 async function editCompany(id){
@@ -87,7 +87,6 @@ async function editCompany(id){
         if(!profileSaved){item=ensureSuccess(await api('/api/empresas/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify({...Object.fromEntries(new FormData(form)),_version:item._version||1})})).body.item;profileSaved=true;for(const input of form.querySelectorAll('[name]'))input.disabled=true;}
         assertOperationContext(context);await window.JP_EMPRESA_UNIDADES?.save(id,changes);assertOperationContext(context);await refreshEmpresas(false);dialog.close();
         if(document.querySelector("#screen-entrega.active,#screen-rapida.active"))window.JP_UNIDADES?.load();
-        setText('appMessage','Empresa e localidades salvas. Os endereços estão disponíveis para novas fichas.');$('appMessage').className='message success';
       }catch(error){if(dialog.isConnected)dialogMessage(dialog,(profileSaved?'Dados da empresa salvos. As localidades ainda não foram confirmadas. ':'')+error.message,'error');}
       finally{button.disabled=false;}
     };
@@ -118,7 +117,7 @@ function deleteCompany(id){
   dialog.querySelector('.dialog-content').innerHTML='<p>A empresa sairá da lista ativa e seu acesso será bloqueado. Os trabalhadores e as fichas já emitidas serão preservados no histórico. As fichas são registros de entrega e não movimentam estoque.</p><p>Salve no seu Drive os documentos que desejar antes de continuar.</p><label for="companyDeleteName">Digite o nome da empresa para confirmar</label><input id="companyDeleteName" autocomplete="off">';
   const button=document.createElement('button');button.className='btn btn-danger';button.textContent='Confirmar exclusão';dialog.querySelector('.dialog-actions').prepend(button);
   button.onclick=async()=>{if(button.disabled)return;button.disabled=true;
-    try{assertOperationContext(context);ensureSuccess(await api('/api/empresas/'+encodeURIComponent(id),{method:'DELETE',body:JSON.stringify({_version:item._version||1,confirmacao:dialog.querySelector('input').value})}));assertOperationContext(context);dialog.close();await refreshAll();setText('appMessage','Empresa excluída. Documentos preservados no histórico.');$('appMessage').className='message success';}
+    try{assertOperationContext(context);ensureSuccess(await api('/api/empresas/'+encodeURIComponent(id),{method:'DELETE',body:JSON.stringify({_version:item._version||1,confirmacao:dialog.querySelector('input').value})}));assertOperationContext(context);dialog.close();await refreshAll();}
     catch(error){if(dialog.isConnected)dialogMessage(dialog,error.message,'error');else handleAppError(error);button.disabled=false;}
   };
 }

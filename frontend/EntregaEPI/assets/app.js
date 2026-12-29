@@ -1,4 +1,4 @@
-(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={masterMfaRequired:true,version:"12.12.9",appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
+(function ensureConfig(){if(!window.JP_CONFIG||!window.JP_CONFIG.apiBaseUrl){window.JP_CONFIG={masterMfaRequired:true,version:"12.12.10",appBasePath:"/EntregaEPI/",apiBaseUrl:"https://g4pdu3t1va.execute-api.sa-east-1.amazonaws.com",cognitoRegion:"sa-east-1",userPoolId:"sa-east-1_3FNCoTvr0",clientId:"2q2inha617oeer4vb0m0hjoja0",ambiente:"producao"}}})();
 const $=id=>document.getElementById(id), tokenKey="jp-v12-auth", rememberedUserKey="jp-v12-remembered-user", activeCompanyKey="jp-v12-active-company";
 const appAssetBase=document.currentScript?.src?new URL('.',document.currentScript.src).href:(window.JP_CONFIG.appBasePath||'/EntregaEPI/').replace(/\/?$/, '/')+'assets/';
 let sessionGeneration=0,companyGeneration=0,authAttempt=0,importAttempt=0,logoCreateGeneration=0,logoEditGeneration=0;let lastSessionUsername="";let cache={empresas:[],trabalhadores:[],epis:[],fichas:[]};let activeEmpresaId=sessionStorage.getItem(activeCompanyKey)||"";
@@ -627,7 +627,7 @@ async function submitCompanyLogo(event){
   try{
     const company=cache.empresas.find(item=>String(item.id)===String(activeEmpresaId));
     ensureSuccess(await api("/api/empresas/"+encodeURIComponent(activeEmpresaId),{method:"PATCH",body:JSON.stringify({logoDataUrl:empresaLogoEdit,...(company?._version!==undefined?{_version:company._version}:{})})}));
-    empresaLogoEdit=null;$("empresaLogoAtualFile").value="";await refreshEmpresas(false);if(generation!==sessionGeneration||selectedGeneration!==companyGeneration)return;$("appMessage").className="message success";$("appMessage").textContent="Logotipo atualizado para as novas fichas de EPI.";
+    empresaLogoEdit=null;$("empresaLogoAtualFile").value="";await refreshEmpresas(false);
   }catch(error){if(generation===sessionGeneration&&selectedGeneration===companyGeneration)handleAppError(error);}finally{if(generation===sessionGeneration&&selectedGeneration===companyGeneration)button.disabled=empresaLogoEdit===null;}
 }
 function setImportMessage(type,message){const element=$("trabalhadoresImportMessage");if(element){element.className="message "+type;element.textContent=message;}}
@@ -1178,9 +1178,6 @@ async function submitCadastro(event, path, empresaRequired=false) {
     form.reset();if(path==="/api/epis"){updateEquipmentKind();if(result.body?.item?.origemCadastro==='relatorio_ca')cache.epis.push(result.body.item);}
     if(path==="/api/trabalhadores"&&!isMaster()){cancelWorkerEdit();workerListPage=1;$("trabalhadorSearch").value="";$("workerStatusFilter").value="todos";}
     await refreshAll();
-    if(generation!==sessionGeneration||(empresaRequired&&company!==companyGeneration))return;
-    if(path==="/api/trabalhadores"&&!isMaster()){$("appMessage").className="message success";$("appMessage").textContent="Colaborador cadastrado na sua empresa.";}
-    if(path==="/api/epis"){ $("appMessage").className="message success";$("appMessage").textContent=result.body?.reutilizado?"EPI já cadastrado":"Equipamento incluído no catálogo compartilhado de todas as empresas.";}
   }catch(error){if(generation===sessionGeneration&&(!empresaRequired||company===companyGeneration))handleAppError(error);}finally{if(generation===sessionGeneration&&(!empresaRequired||company===companyGeneration))button.disabled=false;}
 }
 $("empresaForm").addEventListener("submit",submitCompany);

@@ -199,7 +199,6 @@ async function updateJpgedLayout(button){
   try{
     const result=ensureSuccess(await api('/api/jpged/documentos/'+encodeURIComponent(id)+'/atualizar-layout',{method:'POST',body:'{}',signal:controller.signal}));assertOperationContext(context);
     jpgedItems=jpgedItems.map(item=>item.id===id?{...item,layoutVersion:'compact-2-orientacao',compactRevision:result.body.revision||item.compactRevision,...(item.v10Sync?{v10Sync:{status:'pending',message:'A versão atualizada será enviada automaticamente ao V10.'}}:{})}:item);renderJpged();
-    setText('appMessage','Impressão atualizada. Baixe o PDF atualizado; o original anterior foi preservado.');$('appMessage').className='message success';
   }catch(error){try{assertOperationContext(context);handleAppError(error);}catch{}}
   finally{operationControllers.delete(controller);button.disabled=false;button.textContent='Atualizar impressão';}
 }
